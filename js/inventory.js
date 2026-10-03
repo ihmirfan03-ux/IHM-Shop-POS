@@ -85,7 +85,7 @@ const Inventory = {
                         <span style="height: 8px; width: 1px; background: var(--glass-border);"></span>
                         <span style="font-weight: 600; color: ${v.quantity <= (v.lowStock || 5) ? 'var(--accent-danger)' : 'var(--text-muted)'};">${v.quantity} units</span>
                         <span style="height: 8px; width: 1px; background: var(--glass-border);"></span>
-                        <i class="fas fa-barcode" style="cursor: pointer; color: var(--accent-primary);" onclick="window.showBarcode('${v.id}', '${v.name.replace(/'/g, "\\'")}', '${v.size}', '${v.color}')" title="Print Barcode"></i>
+                        <i class="fas fa-barcode" style="cursor: pointer; color: var(--accent-primary);" onclick="window.showBarcode('${v.id}', '${v.name.replace(/'/g, "\\'")}', '${v.size}', '${v.color}', '${v.barcode || ''}')" title="Print Barcode"></i>
                     </div>
                 `).join('');
 
@@ -630,7 +630,7 @@ const Inventory = {
             firstProduct.costPrice = costPrice;
         }
 
-        Store.updateProductFull(firstProduct);
+        Store.updateProduct(firstProduct.id, firstProduct);
 
         // Clear form to prevent accidental resubmit
         form.reset();
@@ -655,7 +655,7 @@ window.Inventory = Inventory;
 
 let currentQR = null;
 
-window.showBarcode = (id, name, size, color) => {
+window.showBarcode = (id, name, size, color, barcodeStr) => {
     let modal = document.getElementById('qr-modal');
     if (!modal) {
         // Fallback if not exists in DOM
@@ -673,18 +673,22 @@ window.showBarcode = (id, name, size, color) => {
                 <div style="background: white; padding: 1.5rem; border-radius: 12px; display: inline-block; margin-bottom: 1.5rem;">
                     <svg id="barcode-canvas"></svg>
                 </div>
-                
-                <button class="btn btn-primary" onclick="window.printBarcode()" style="width: 100%; justify-content: center;">
-                    <i class="fas fa-print"></i> Print Barcode
-                </button>
+                <div style="display: flex; gap: 10px;">
+                    <button class="btn btn-primary" onclick="window.printBarcode()" style="flex: 1; justify-content: center;">
+                        <i class="fas fa-print"></i> Print
+                    </button>
+                    <button class="btn btn-secondary" onclick="window.downloadBarcode()" style="flex: 1; justify-content: center; background: var(--bg-card-hover); color: var(--text-main);">
+                        <i class="fas fa-download"></i> Download
+                    </button>
+                </div>
             </div>
         </div>`;
         document.body.insertAdjacentHTML('beforeend', modalHtml);
     }
 
     try {
-        const shortId = id.split('-')[0];
-        JsBarcode("#barcode-canvas", shortId, {
+        const valueToEncode = barcodeStr ? barcodeStr : id.split('-')[0];
+        JsBarcode("#barcode-canvas", valueToEncode, {
             format: "CODE128",
             displayValue: true,
             fontSize: 14,
@@ -720,8 +724,8 @@ window.downloadQRCode = () => {
     const name = document.getElementById('qr-product-name').textContent || 'product';
     
     let dataUrl = '';
-    const img = container.querySelector('img');
-    const canvas = container.querySelector('canvas');
+    const img = container ? container.querySelector('img') : null;
+    const canvas = container ? container.querySelector('canvas') : null;
     
     if (img && img.src && img.src.startsWith('data:')) {
         dataUrl = img.src;
@@ -740,6 +744,35 @@ window.downloadQRCode = () => {
     document.body.removeChild(a);
     
     if(window.UI && window.UI.showToast) window.UI.showToast('QR Code downloading...');
+};
+
+window.downloadBarcode = () => {
+    const svg = document.getElementById('barcode-canvas');
+    if (!svg) return;
+    const name = document.getElementById('qr-product-name').textContent || 'barcode';
+
+    const svgData = new XMLSerializer().serializeToString(svg);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    const img = new Image();
+    
+    img.onload = () => {
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.fillStyle = "white";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        
+        const a = document.createElement("a");
+        a.download = `Barcode_${name.replace(/[^a-z0-9]/gi, '_').toLowerCase()}.png`;
+        a.href = canvas.toDataURL("image/png");
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        
+        if (window.UI) UI.showToast("Barcode downloaded successfully", "success");
+    };
+    img.src = "data:image/svg+xml;base64," + btoa(unescape(encodeURIComponent(svgData)));
 };
 
 window.printBarcode = () => {

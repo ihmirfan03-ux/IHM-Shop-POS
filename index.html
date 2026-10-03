@@ -1533,10 +1533,14 @@
             <div style="background: white; padding: 1.5rem; border-radius: 12px; display: inline-block; margin-bottom: 1.5rem;">
                 <svg id="barcode-canvas"></svg>
             </div>
-            
-            <button class="btn btn-primary" onclick="window.printQRCode()" style="width: 100%; justify-content: center;">
-                <i class="fas fa-print"></i> Print Barcode
-            </button>
+            <div style="display: flex; gap: 10px;">
+                <button class="btn btn-primary" onclick="window.printBarcode()" style="flex: 1; justify-content: center;">
+                    <i class="fas fa-print"></i> Print
+                </button>
+                <button class="btn btn-secondary" onclick="window.downloadBarcode()" style="flex: 1; justify-content: center; background: var(--bg-card-hover); color: var(--text-main);">
+                    <i class="fas fa-download"></i> Download
+                </button>
+            </div>
         </div>
     </div>
 

@@ -23,6 +23,17 @@ const POS = {
         if (searchInput) {
             const debouncedSearch = UI.debounce((val) => this.renderProducts(val), 250);
             searchInput.addEventListener('input', (e) => debouncedSearch(e.target.value));
+            searchInput.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const val = searchInput.value.trim();
+                    if (val.length > 2) {
+                        this.processScannedBarcode(val);
+                        searchInput.value = '';
+                        this.renderProducts('');
+                    }
+                }
+            });
         }
 
         const categoryFilter = document.getElementById('pos-category-filter');
@@ -84,9 +95,8 @@ const POS = {
         let barcodeTimer = null;
 
         window.addEventListener('keydown', (e) => {
-            // Only capture if we are on POS page and not typing in an input
-            const currentPage = document.querySelector('.page.active')?.id;
-            if (currentPage !== 'pos-page' && currentPage !== 'pos') return;
+            // Removed POS page restriction so scanning works globally
+            // Only capture if not typing in an input
 
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || document.querySelector('.modal.active')) {
                 return;
@@ -153,6 +163,13 @@ const POS = {
         const product = products.find(p => String(p.id) === barcode || String(p.barcode) === barcode || String(p.id).split('-')[0] === barcode);
         
         if (product) {
+            // Auto switch to POS if not there
+            const currentPage = document.querySelector('.page.active')?.id;
+            if (currentPage !== 'pos-page' && currentPage !== 'pos') {
+                const navPos = document.getElementById('nav-pos');
+                if (navPos) navPos.click();
+            }
+
             this.addToCart(product.id);
             UI.showToast(`Added ${product.name} to cart via scanner.`, 'success');
         } else {

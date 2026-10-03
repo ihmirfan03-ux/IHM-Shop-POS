@@ -402,7 +402,7 @@ const Store = {
         if (item && !item.name.startsWith('[DELETED]')) {
             item.name = '[DELETED] ' + item.name;
             item.quantity = 0;
-            this.updateProductFull(item);
+            this.updateProduct(item.id, item);
         }
     },
 
