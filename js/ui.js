@@ -1,6 +1,6 @@
 const UI = {
-    pages: ['dashboard', 'inventory', 'accessories', 'analytics', 'ledger', 'pos', 'receipts', 'settings'],
-    
+    pages: ['dashboard', 'inventory', 'accessories', 'analytics', 'ledger', 'attention', 'udhaar', 'employees', 'pos', 'receipts', 'settings'],
+
     init() {
         this.setupNavigation();
         this.setupModals();
@@ -10,50 +10,50 @@ const UI = {
 
     initTheme() {
         const toggleBtn = document.getElementById('theme-toggle');
-        if (!toggleBtn) return;
+        // Strict white background / black text is the default 2026 theme
+        const savedTheme = localStorage.getItem('ihm_theme_v2') || 'light';
 
-        const savedTheme = localStorage.getItem('zyro_theme') || 'dark';
-        if (savedTheme === 'light') {
-            document.body.classList.add('light-theme');
-            toggleBtn.querySelector('i').classList.replace('fa-moon', 'fa-sun');
-        }
-
-        toggleBtn.addEventListener('click', () => {
-            const isLight = document.body.classList.toggle('light-theme');
-            const icon = toggleBtn.querySelector('i');
-            
-            if (isLight) {
-                icon.classList.replace('fa-moon', 'fa-sun');
-                localStorage.setItem('zyro_theme', 'light');
-            } else {
-                icon.classList.replace('fa-sun', 'fa-moon');
-                localStorage.setItem('zyro_theme', 'dark');
+        const applyTheme = (mode) => {
+            const isDark = mode === 'dark';
+            document.body.classList.toggle('dark-theme', isDark);
+            if (toggleBtn) {
+                const icon = toggleBtn.querySelector('i');
+                if (icon) {
+                    icon.className = isDark ? 'fas fa-sun' : 'fas fa-moon';
+                }
             }
-        });
+        };
+
+        applyTheme(savedTheme);
+
+        if (toggleBtn) {
+            toggleBtn.addEventListener('click', () => {
+                const next = document.body.classList.contains('dark-theme') ? 'light' : 'dark';
+                localStorage.setItem('ihm_theme_v2', next);
+                applyTheme(next);
+            });
+        }
     },
 
     setupNetworkIndicator() {
         const updateStatus = () => {
             const isOnline = navigator.onLine;
-            
+            const label = isOnline ? 'Supabase Live' : 'Offline';
+
             const topIndicator = document.getElementById('sync-status');
             if (topIndicator) {
                 const icon = topIndicator.querySelector('i');
                 const text = topIndicator.querySelector('span');
-                if (icon && text) {
-                    icon.style.color = isOnline ? 'var(--accent-success)' : 'var(--accent-danger)';
-                    text.textContent = isOnline ? 'Online' : 'Offline';
-                }
+                if (icon) icon.style.opacity = isOnline ? '1' : '0.35';
+                if (text) text.textContent = label;
             }
 
             const sideIndicator = document.getElementById('sync-indicator');
             if (sideIndicator) {
                 const icon = sideIndicator.querySelector('i');
                 const text = sideIndicator.querySelector('span');
-                if (icon && text) {
-                    icon.style.color = isOnline ? 'var(--accent-success)' : 'var(--accent-danger)';
-                    text.textContent = isOnline ? 'Online' : 'Offline';
-                }
+                if (icon) icon.style.opacity = isOnline ? '1' : '0.35';
+                if (text) text.textContent = label;
             }
         };
 
@@ -64,27 +64,25 @@ const UI = {
 
     setupNavigation() {
         document.querySelectorAll('.nav-item').forEach(item => {
-            item.addEventListener('click', (e) => {
+            item.addEventListener('click', () => {
                 const page = item.dataset.page;
-                this.showPage(page);
-                
-                // Update active state
-                document.querySelectorAll('.nav-item').forEach(i => i.classList.remove('active'));
-                item.classList.add('active');
+                if (page) this.showPage(page);
             });
         });
     },
 
     showPage(pageId) {
-        document.querySelectorAll('.page-content').forEach(p => p.style.display = 'none');
+        document.querySelectorAll('.page-content').forEach(p => {
+            p.style.display = 'none';
+        });
+
         const activePage = document.getElementById(pageId + '-page');
         if (activePage) {
             activePage.style.display = 'block';
-            activePage.classList.add('animate-fade-in');
-            
-            // Trigger specific page load logic
-            const event = new CustomEvent('pageShow', { detail: { page: pageId } });
-            window.dispatchEvent(event);
+            document.querySelectorAll('.nav-item').forEach(nav => {
+                nav.classList.toggle('active', nav.dataset.page === pageId);
+            });
+            window.dispatchEvent(new CustomEvent('pageShow', { detail: { page: pageId } }));
         }
     },
 
@@ -101,60 +99,35 @@ const UI = {
                 if (e.target === overlay) this.hideModal(overlay.id);
             });
         });
+
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') {
+                document.querySelectorAll('.modal-overlay.active').forEach(m => m.classList.remove('active'));
+            }
+        });
     },
 
     showModal(modalId) {
         const modal = document.getElementById(modalId);
-        if (modal) {
-            modal.classList.add('active');
-        }
+        if (modal) modal.classList.add('active');
     },
 
     hideModal(modalId) {
         const modal = document.getElementById(modalId);
-        if (modal) {
-            modal.classList.remove('active');
-        }
+        if (modal) modal.classList.remove('active');
     },
 
     formatCurrency(amount) {
-        return new Intl.NumberFormat('en-PK', {
-            style: 'currency',
-            currency: 'PKR',
-            minimumFractionDigits: 0
-        }).format(amount);
+        const num = Number(amount);
+        const safe = Number.isFinite(num) ? num : 0;
+        return 'Rs. ' + new Intl.NumberFormat('en-PK', {
+            maximumFractionDigits: 0
+        }).format(Math.round(safe));
     },
 
     getColorBadge(colorName) {
         if (!colorName) return '';
-        
-        const colorMap = {
-            'black': '#000000',
-            'white': '#ffffff',
-            'midnight black': '#0a0a0a',
-            'pure white': '#ffffff',
-            'navy': '#000080',
-            'navy blue': '#000080',
-            'royal blue': '#4169e1',
-            'gray': '#808080',
-            'heather gray': '#9b9b9b',
-            'red': '#ef4444',
-            'purple': '#8b5cf6',
-            'green': '#10b981',
-            'yellow': '#f59e0b',
-            'orange': '#f97316'
-        };
-
-        const cssColor = colorMap[colorName.toLowerCase()] || colorName;
-        const isWhite = cssColor.toLowerCase() === 'white' || cssColor.toLowerCase() === '#ffffff';
-        const borderStyle = isWhite ? 'border: 1px solid var(--glass-border);' : '';
-
-        return `
-            <div style="display: flex; align-items: center; gap: 0.5rem;">
-                <span style="width: 10px; height: 10px; border-radius: 50%; background-color: ${cssColor}; display: inline-block; ${borderStyle} box-shadow: 0 0 0 1px rgba(0,0,0,0.05);"></span>
-                <span>${colorName}</span>
-            </div>
-        `;
+        return `<span class="badge">${this.escapeHtml(colorName)}</span>`;
     },
 
     showToast(message, type = 'success') {
@@ -165,64 +138,77 @@ const UI = {
             container.style.position = 'fixed';
             container.style.bottom = '20px';
             container.style.right = '20px';
-            container.style.zIndex = '9999';
+            container.style.zIndex = '99999';
             container.style.display = 'flex';
             container.style.flexDirection = 'column';
-            container.style.gap = '10px';
+            container.style.gap = '8px';
+            container.style.maxWidth = '380px';
             document.body.appendChild(container);
         }
 
         const toast = document.createElement('div');
-        toast.style.background = type === 'success' ? '#10b981' : (type === 'error' ? '#ef4444' : '#3b82f6');
-        toast.style.color = '#fff';
-        toast.style.padding = '12px 24px';
-        toast.style.borderRadius = '8px';
-        toast.style.boxShadow = '0 4px 6px rgba(0,0,0,0.1)';
-        toast.style.fontSize = '14px';
-        toast.style.fontWeight = 'bold';
+        const isError = type === 'error';
+        toast.style.background = isError ? '#ffffff' : '#09090b';
+        toast.style.color = isError ? '#09090b' : '#ffffff';
+        toast.style.border = isError ? '2px solid #09090b' : '1px solid #27272a';
+        toast.style.padding = '11px 16px';
+        toast.style.borderRadius = '10px';
+        toast.style.boxShadow = '0 10px 25px rgba(0, 0, 0, 0.14)';
+        toast.style.fontSize = '13px';
+        toast.style.fontWeight = '600';
+        toast.style.display = 'flex';
+        toast.style.alignItems = 'center';
+        toast.style.gap = '10px';
         toast.style.opacity = '0';
-        toast.style.transform = 'translateY(20px)';
-        toast.style.transition = 'all 0.3s ease';
-        toast.textContent = message;
+        toast.style.transform = 'translateY(12px)';
+        toast.style.transition = 'all 0.2s ease';
+
+        const iconClass = isError ? 'fa-exclamation-circle' : (type === 'info' ? 'fa-info-circle' : 'fa-check-circle');
+        toast.innerHTML = `<i class="fas ${iconClass}"></i><span>${this.escapeHtml(message)}</span>`;
 
         container.appendChild(toast);
 
-        // Animate in
-        setTimeout(() => {
+        requestAnimationFrame(() => {
             toast.style.opacity = '1';
             toast.style.transform = 'translateY(0)';
-        }, 10);
+        });
 
-        // Remove after 3 seconds
         setTimeout(() => {
             toast.style.opacity = '0';
-            toast.style.transform = 'translateY(20px)';
-            setTimeout(() => toast.remove(), 300);
-        }, 3000);
+            toast.style.transform = 'translateY(12px)';
+            setTimeout(() => toast.remove(), 220);
+        }, 3400);
     },
 
     debounce(func, wait) {
         let timeout;
         return function executedFunction(...args) {
-            const later = () => {
-                clearTimeout(timeout);
-                func(...args);
-            };
             clearTimeout(timeout);
-            timeout = setTimeout(later, wait);
+            timeout = setTimeout(() => func(...args), wait);
         };
+    },
+
+    escapeHtml(value) {
+        if (value === null || value === undefined) return '';
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 };
 
-// Override standard alert to use custom toast notification for better UX in Electron
 window.alert = function(msg) {
     if (window.UI && window.UI.showToast) {
-        const type = (msg && msg.toLowerCase().includes('success')) ? 'success' : 'error';
-        window.UI.showToast(msg, type);
+        const lower = String(msg || '').toLowerCase();
+        const type = (lower.includes('success') || lower.includes('saved') || lower.includes('updated') || lower.includes('deleted') || lower.includes('completed'))
+            ? 'success'
+            : 'error';
+        window.UI.showToast(String(msg), type);
     } else {
-        console.warn("Alert:", msg);
+        console.warn('Alert:', msg);
     }
 };
 
 window.UI = UI;
-

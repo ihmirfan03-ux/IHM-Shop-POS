@@ -76,7 +76,7 @@ async function createWindow() {
 
     await window.loadURL(`http://127.0.0.1:${port}`);
   } catch (error) {
-    dialog.showErrorBox('Demo Shop could not start', error.message);
+    dialog.showErrorBox('IHM Shop could not start', error.message);
     app.quit();
   }
 }

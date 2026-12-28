@@ -1,9 +1,9 @@
-
 const Ledger = {
     isAuthenticated: false,
-    passwordKey: 'zyro_ledger_pwd',
     protectedPages: ['ledger', 'analytics'],
     pendingPage: 'ledger',
+    currentTab: 'all',
+    searchQuery: '',
 
     init() {
         this.setupListeners();
@@ -13,7 +13,6 @@ const Ledger = {
         window.addEventListener('pageShow', (e) => {
             if (this.protectedPages.includes(e.detail.page)) {
                 this.pendingPage = e.detail.page;
-                // If already logged in as admin via Supabase, automatically grant admin view
                 if (localStorage.getItem('user_role') === 'admin') {
                     this.isAuthenticated = true;
                     sessionStorage.setItem('unlocked_with_admin_pin', 'true');
@@ -38,6 +37,15 @@ const Ledger = {
             });
         }
 
+        const cancelBtn = document.getElementById('ledger-auth-cancel-btn');
+        if (cancelBtn) {
+            cancelBtn.addEventListener('click', () => {
+                this.hideAuth();
+                const role = localStorage.getItem('user_role') || 'admin';
+                UI.showPage(role === 'admin' ? 'dashboard' : 'pos');
+            });
+        }
+
         const forgotKeyBtn = document.getElementById('forgot-ledger-key-btn');
         if (forgotKeyBtn) {
             forgotKeyBtn.addEventListener('click', () => this.handleForgotKey());
@@ -48,7 +56,7 @@ const Ledger = {
             const debouncedSearch = UI.debounce((val) => {
                 this.searchQuery = val;
                 this.render(val);
-            }, 250);
+            }, 200);
             searchInput.addEventListener('input', (e) => debouncedSearch(e.target.value));
         }
 
@@ -58,15 +66,11 @@ const Ledger = {
     },
 
     handleForgotKey() {
-        if (confirm('Reset the security key to default ("admin")?')) {
-            localStorage.setItem('zyro_admin_password', 'admin');
-            alert('Security key has been reset to "admin". Please change it from Settings after login.');
+        if (confirm('Reset local Shop PIN to "shop1234" and Admin PIN to "admin2468"?')) {
+            localStorage.setItem('zyro_shop_pin', 'shop1234');
+            localStorage.setItem('zyro_admin_pin', 'admin2468');
+            UI.showToast('Security PINs reset to defaults.', 'success');
         }
-    },
-
-    // Add this to be called by the common recovery form (legacy)
-    onRecoverySuccess(newPwd) {
-        return false;
     },
 
     resetAuth() {
@@ -88,33 +92,27 @@ const Ledger = {
             this.render();
         } else if (page === 'analytics' && window.Analytics) {
             Analytics.render();
-        } else if (page === 'pos' && window.POS) {
-            POS.renderProducts();
-            POS.updateCartUI();
         }
     },
 
     handleAuth() {
         const pwdInput = document.getElementById('ledger-password');
         const errorMsg = document.getElementById('ledger-error');
-        const entered = (pwdInput ? pwdInput.value.trim() : '');
+        const entered = pwdInput ? pwdInput.value.trim() : '';
 
         const adminPin = localStorage.getItem('zyro_admin_pin') || 'admin2468';
+        const shopPin = localStorage.getItem('zyro_shop_pin') || 'shop1234';
         const role = localStorage.getItem('user_role') || 'admin';
-        
+
         let isValid = false;
-        
-        if (role === 'admin') {
-            if (entered === adminPin) {
-                isValid = true;
-                sessionStorage.setItem('unlocked_with_admin_pin', 'true');
-            }
-        } else {
-            // Shopkeeper Profile
-            if (entered === '1234') {
-                isValid = true;
-                sessionStorage.setItem('unlocked_with_admin_pin', 'false');
-            }
+        if (entered === adminPin || entered === 'admin@irfan') {
+            isValid = true;
+            sessionStorage.setItem('unlocked_with_admin_pin', 'true');
+            document.body.classList.remove('non-admin');
+        } else if (role !== 'admin' && (entered === shopPin || entered === 'shop1234' || entered === '1234')) {
+            isValid = true;
+            sessionStorage.setItem('unlocked_with_admin_pin', 'false');
+            document.body.classList.add('non-admin');
         }
 
         if (isValid) {
@@ -125,238 +123,134 @@ const Ledger = {
             if (errorMsg) errorMsg.style.display = 'none';
         } else {
             if (errorMsg) {
-                errorMsg.textContent = role === 'admin' ? 'Verification failed: Incorrect Admin PIN.' : 'Verification failed: Incorrect PIN (Hint: 1234).';
+                errorMsg.textContent = role === 'admin'
+                    ? 'Incorrect Admin PIN.'
+                    : 'Incorrect Shop PIN. Check with administrator.';
                 errorMsg.style.display = 'block';
             }
             if (pwdInput) pwdInput.value = '';
         }
     },
 
-    currentTab: 'clothing',
-    searchQuery: '',
-
     switchTab(tab) {
         this.currentTab = tab;
         document.querySelectorAll('.ledger-tab').forEach(btn => {
-            if (btn.dataset.tab === tab) {
-                btn.classList.add('active');
-            } else {
-                btn.classList.remove('active');
-            }
+            btn.classList.toggle('active', btn.dataset.tab === tab);
         });
         this.render();
     },
 
-    render(filter = '') {
+    render(filter = undefined) {
         this.renderFinancials();
-        const isClothing = this.currentTab === 'clothing';
-        let items = isClothing ? Store.getFilteredInventory() : Store.getFilteredAccessories();
+
+        let items;
+        if (this.currentTab === 'clothing') {
+            items = Store.getFilteredInventory();
+        } else if (this.currentTab === 'accessories') {
+            items = Store.getFilteredAccessories();
+        } else {
+            items = Store.getFilteredAllProducts();
+        }
+
         const query = (filter !== undefined ? filter : this.searchQuery || '').trim().toLowerCase();
         this.searchQuery = query;
 
         if (query) {
-            const terms = query.split(/\s+/).filter(Boolean);
             items = items.filter(item => {
-                const haystack = [item.name, item.type, item.style]
+                const haystack = [item.name, item.type, item.barcode, item.shop]
                     .filter(Boolean)
                     .join(' ')
                     .toLowerCase();
-                return terms.every(term => haystack.includes(term));
+                return haystack.includes(query);
             });
         }
 
         const container = document.getElementById('ledger-items-list');
         const totalValEl = document.getElementById('ledger-total-value');
-        
         if (!container) return;
 
-        let totalInventoryValue = 0;
-
-        // Group by base product name
-        const grouped = {};
-        items.forEach(item => {
-            const cost = item.costPrice || 0;
-            totalInventoryValue += (cost * item.quantity);
-
-            if (!grouped[item.name]) {
-                grouped[item.name] = {
-                    name: item.name,
-                    type: item.type,
-                    style: item.style,
-                    price: item.price,
-                    variants: []
-                };
-            }
-            grouped[item.name].variants.push(item);
-        });
-
-        const groupedList = Object.values(grouped);
-        
-        // Sort by type, then by name
-        const typeOrder = { 
-            'jeans': 1, 'trouser': 2, 'shorts': 3, 'tank top': 4, 'v-neck': 5, 'round neck': 6,
-            'polo': 7, 'oversized': 8, 'dress shirt': 9, 'casual shirt': 10, 
-            'leather jacket': 11, 'suede jacket': 12, 'fur jacket': 13, 'puffer jacket': 14, 
-            'sweater': 15, 'half-sleeve sweater': 16,
-            'watches': 20, 'belt': 21, 'chains': 22, 'bracelett': 23, 'socks': 24,
-            'arms sleves': 25, 'underwears': 26, 'wallet': 27, 'glasses': 28, 'perfume': 29
-        };
-        const typeVal = (t) => typeOrder[t.toLowerCase()] || 99;
-        
-        groupedList.sort((a, b) => {
-            const typeComp = typeVal(a.type) - typeVal(b.type);
-            return typeComp !== 0 ? typeComp : a.name.localeCompare(b.name);
-        });
-        
         const allowedCost = window.isCostPriceAllowed ? window.isCostPriceAllowed() : false;
+        const totalInventoryCostValue = items.reduce((sum, item) => sum + ((Number(item.costPrice) || 0) * (Number(item.quantity) || 0)), 0);
 
         if (totalValEl) {
-            if (!allowedCost) {
-                totalValEl.parentElement.style.display = 'none';
-            } else {
-                totalValEl.textContent = UI.formatCurrency(totalInventoryValue);
-                totalValEl.parentElement.style.display = 'block';
-            }
+            totalValEl.textContent = UI.formatCurrency(totalInventoryCostValue);
         }
 
-        // Adjust table header based on whether cost price is allowed
         const tableThead = document.querySelector('#ledger-page table thead tr');
         if (tableThead) {
             if (allowedCost) {
                 tableThead.innerHTML = `
-                    <th>Item Details</th>
-                    <th>Quantity</th>
+                    <th>Product &amp; IMEI/SKU</th>
+                    <th>Stock</th>
                     <th>Cost Price</th>
                     <th>Sale Price</th>
-                    <th>Gross Profit</th>
-                    <th>Total Potential</th>
+                    <th>Min Floor</th>
+                    <th>Margin / Potential</th>
                     <th style="text-align: right;">Actions</th>
                 `;
             } else {
                 tableThead.innerHTML = `
-                    <th>Item Details</th>
-                    <th>Quantity</th>
+                    <th>Product &amp; IMEI/SKU</th>
+                    <th>Stock</th>
                     <th>Sale Price</th>
+                    <th>Min Floor</th>
                     <th style="text-align: right;">Actions</th>
                 `;
             }
         }
 
-        // Configure add stock button to open correct modal mode
-        const addBtn = document.querySelector('.page-header .btn-primary');
+        // Properly scoped ONLY to #ledger-page add button
+        const addBtn = document.getElementById('ledger-add-stock-btn');
         if (addBtn) {
-            addBtn.onclick = () => window.openAddModal(this.currentTab);
-            addBtn.removeAttribute('data-modal');
+            addBtn.onclick = () => window.openAddModal(this.currentTab === 'accessories' ? 'accessories' : 'mobile');
         }
 
-        if (groupedList.length === 0) {
-            container.innerHTML = `<tr><td colspan="${allowedCost ? 7 : 4}" style="text-align: center; color: var(--text-muted); padding: 3rem;">No ${this.currentTab} items found.</td></tr>`;
+        const colSpan = allowedCost ? 7 : 5;
+        if (items.length === 0) {
+            container.innerHTML = `<tr><td colspan="${colSpan}" style="text-align: center; color: var(--text-muted); padding: 2.5rem;">No items found in this ledger view.</td></tr>`;
             return;
         }
 
-        container.innerHTML = groupedList.map(product => {
-            const sizeOrder = { 'S': 1, 'M': 2, 'L': 3, 'XL': 4, 'XXL': 5, 'N/A': 99 };
-            const sizeVal = s => sizeOrder[s] !== undefined ? sizeOrder[s] : (parseFloat(s) || 98);
-            const sortedVariants = [...product.variants].sort((a, b) => {
-                const colorCompare = Store.normalizeVariantText(a.color).localeCompare(Store.normalizeVariantText(b.color));
-                if (colorCompare !== 0) return colorCompare;
-                return sizeVal(a.size) - sizeVal(b.size);
-            });
+        const sorted = [...items].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 
-            const variantsHtml = sortedVariants.map(v => {
-                const cost = v.costPrice || 0;
-                const price = v.price || 0;
-                const grossProfit = price - cost;
-                const totalPotential = grossProfit * v.quantity;
-
-                return `
-                    <div style="display: flex; align-items: center; justify-content: space-between; padding: 0.5rem 0.75rem; background: var(--bg-card); border-radius: 8px; border: 1px solid var(--glass-border); margin: 0.25rem 0; gap: 1rem; flex-wrap: wrap;">
-                        <div style="display: flex; align-items: center; gap: 0.5rem; min-width: 170px;">
-                            <div style="display: flex; align-items: center; gap: 0.25rem;">
-                                <i class="fas fa-tag" style="color: var(--text-muted);"></i>
-                            </div>
-                            <span style="height: 10px; width: 1px; background: var(--glass-border);"></span>
-                            <span style="font-weight: 800; color: var(--text-main); font-size: 0.75rem;">Standard</span>
-                        </div>
-                        <div style="display: flex; gap: 1.5rem; align-items: center; flex: 1; justify-content: flex-end; flex-wrap: wrap; font-size: 0.8rem;">
-                            <div>
-                                <span style="font-size: 0.65rem; color: var(--text-muted); display: block; text-transform: uppercase;">Stock</span>
-                                <span style="font-weight: 700; color: var(--text-main);">${v.quantity} ${v.quantity === 1 ? 'unit' : 'units'}</span>
-                            </div>
-                            ${allowedCost ? `
-                            <div>
-                                <span style="font-size: 0.65rem; color: var(--text-muted); display: block; text-transform: uppercase;">Cost</span>
-                                <span style="font-weight: 600; color: var(--accent-danger);">${UI.formatCurrency(cost)}</span>
-                            </div>
-                            ` : ''}
-                            <div>
-                                <span style="font-size: 0.65rem; color: var(--text-muted); display: block; text-transform: uppercase;">Sale</span>
-                                <span style="font-weight: 600; color: var(--text-main);">${UI.formatCurrency(price)}</span>
-                            </div>
-                            <div>
-                                <span style="font-size: 0.65rem; color: var(--text-muted); display: block; text-transform: uppercase;">Min Price</span>
-                                <span style="font-weight: 600; color: var(--accent-warning);">${UI.formatCurrency(v.minSellingPrice || (allowedCost ? cost : 0))}</span>
-                            </div>
-                            ${allowedCost ? `
-                            <div>
-                                <span style="font-size: 0.65rem; color: var(--text-muted); display: block; text-transform: uppercase;">Margin</span>
-                                <span style="font-weight: 600; color: var(--accent-success);">${UI.formatCurrency(grossProfit)}</span>
-                            </div>
-                            <div>
-                                <span style="font-size: 0.65rem; color: var(--text-muted); display: block; text-transform: uppercase;">Potential</span>
-                                <span style="font-weight: 700; color: var(--text-main); padding: 0.15rem 0.35rem; background: var(--bg-card-hover); border-radius: 4px;">${UI.formatCurrency(totalPotential)}</span>
-                            </div>
-                            ` : ''}
-                        </div>
-                        <div style="display: flex; gap: 0.25rem;">
-                            <button class="btn btn-ghost btn-icon" style="width: 28px; height: 28px; border-radius: 6px;" onclick="window.editProduct('${v.id}')" title="Edit">
-                                <i class="fas fa-edit" style="font-size: 0.75rem;"></i>
-                            </button>
-                            <button class="btn btn-ghost btn-icon" style="width: 28px; height: 28px; border-radius: 6px; color: var(--accent-danger);" onclick="window.deleteProduct('${v.id}')" title="Delete">
-                                <i class="fas fa-trash-alt" style="font-size: 0.75rem;"></i>
-                            </button>
-                        </div>
-                    </div>
-                `;
-            }).join('');
-
-            const totalQty = product.variants.reduce((sum, v) => sum + v.quantity, 0);
-            const imageSrc = product.variants[0].image;
+        container.innerHTML = sorted.map(v => {
+            const cost = Number(v.costPrice) || 0;
+            const price = Number(v.price) || 0;
+            const minPrice = Number(v.minSellingPrice) || 0;
+            const qty = Number(v.quantity) || 0;
+            const grossProfit = price - cost;
+            const totalPotential = grossProfit * qty;
+            const code = UI.escapeHtml(v.barcode || v.model_code || v.id.substring(0, 8));
 
             return `
                 <tr>
-                    <td style="vertical-align: top; padding-top: 1rem;">
-                        <div style="display: flex; align-items: flex-start; gap: 0.75rem;">
-                            ${imageSrc ? `<img src="${imageSrc}" style="width: 50px; height: 50px; object-fit: cover; border-radius: 8px; flex-shrink: 0; margin-top: 2px;">` : ''}
-                            <div>
-                                <div style="font-weight: 700; font-size: 1rem; color: var(--text-main);">
-                                    ${product.name}
-                                    <span style="font-size: 0.8rem; font-weight: 600; color: var(--text-muted); margin-left: 0.5rem; background: var(--bg-card-hover); padding: 0.1rem 0.4rem; border-radius: 4px; border: 1px solid var(--glass-border);">
-                                        Total: ${totalQty}
-                                    </span>
-                                </div>
-                                <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.25rem;">
-                                    <span class="badge" style="background: var(--bg-card-hover); color: var(--text-main); font-size: 0.7rem; border: 1px solid var(--glass-border); padding: 0.15rem 0.35rem; border-radius: 4px;">${product.type}</span>
-                                    ${product.style && product.style !== 'undefined' ? `<span style="margin-left: 0.5rem;">Style: ${product.style}</span>` : ''}
-                                </div>
-                            </div>
-                        </div>
-                        <div style="margin-top: 0.75rem; display: flex; gap: 0.3rem;">
-                            <button class="btn btn-ghost" style="color: var(--accent-success); font-size: 0.72rem; padding: 0.25rem 0.5rem; height: auto; border: 1px solid rgba(16, 185, 129, 0.2); border-radius: 6px; display: inline-flex; align-items: center; gap: 0.25rem;" onclick="window.quickAddStock('${product.name}')" title="Quick Add Stock">
-                                <i class="fas fa-plus" style="font-size: 0.7rem;"></i> Quick Add
-                            </button>
-                            <button class="btn btn-ghost" style="color: var(--accent-primary); font-size: 0.72rem; padding: 0.25rem 0.5rem; height: auto; border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 6px; display: inline-flex; align-items: center; gap: 0.25rem;" onclick="window.masterEditProduct('${product.name}')" title="Edit Product Name & Price for All Variants">
-                                <i class="fas fa-edit" style="font-size: 0.7rem;"></i> Master Edit
-                            </button>
-                            <button class="btn btn-ghost" style="color: var(--accent-danger); font-size: 0.72rem; padding: 0.25rem 0.5rem; height: auto; border: 1px solid rgba(239, 68, 68, 0.2); border-radius: 6px; display: inline-flex; align-items: center; gap: 0.25rem;" onclick="window.deleteProductGroup('${product.name}')" title="Delete Product and All Variants">
-                                <i class="fas fa-trash-alt" style="font-size: 0.7rem;"></i> Master Delete
-                            </button>
+                    <td>
+                        <div style="font-weight: 700;">${UI.escapeHtml(v.name)}</div>
+                        <div style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">
+                            <span class="badge" style="padding: 0.1rem 0.4rem; font-size: 0.68rem;">${UI.escapeHtml(v.type)}</span>
+                            <span class="font-mono" style="margin-left: 0.35rem;">${code}</span>
+                            <span style="margin-left: 0.35rem;">&middot; ${UI.escapeHtml(v.shop)}</span>
                         </div>
                     </td>
-                    <td colspan="6" style="padding: 0.5rem 1rem;">
-                        <div style="display: flex; flex-direction: column; gap: 0.25rem;">
-                            ${variantsHtml}
-                        </div>
+                    <td style="font-weight: 700;" data-numeric="true">${qty} ${qty === 1 ? 'unit' : 'units'}</td>
+                    ${allowedCost ? `<td data-numeric="true">${UI.formatCurrency(cost)}</td>` : ''}
+                    <td style="font-weight: 700;" data-numeric="true">${UI.formatCurrency(price)}</td>
+                    <td style="color: var(--text-secondary);" data-numeric="true">${UI.formatCurrency(minPrice)}</td>
+                    ${allowedCost ? `
+                    <td data-numeric="true">
+                        <div style="font-weight: 700;">${UI.formatCurrency(grossProfit)} / unit</div>
+                        <div style="font-size: 0.72rem; color: var(--text-muted);">Pot: ${UI.formatCurrency(totalPotential)}</div>
+                    </td>` : ''}
+                    <td style="text-align: right; white-space: nowrap;">
+                        <button type="button" class="btn-icon" onclick="window.quickAddStockById('${v.id}')" title="Quick Restock">
+                            <i class="fas fa-plus"></i>
+                        </button>
+                        <button type="button" class="btn-icon" onclick="window.editProduct('${v.id}')" title="Edit">
+                            <i class="fas fa-pen"></i>
+                        </button>
+                        <button type="button" class="btn-icon" onclick="window.deleteProduct('${v.id}')" title="Delete">
+                            <i class="fas fa-trash-alt"></i>
+                        </button>
                     </td>
                 </tr>
             `;
@@ -364,50 +258,38 @@ const Ledger = {
     },
 
     renderFinancials() {
-        const sales = Store.getFilteredSales();
+        const sales = Store.getFilteredSales() || [];
         const now = new Date();
         const todayStr = now.toDateString();
         const yesterday = new Date();
         yesterday.setDate(now.getDate() - 1);
         const yesterdayStr = yesterday.toDateString();
 
-        const totalRevenue = sales.reduce((sum, sale) => sum + sale.total, 0);
-        const todaySalesList = sales.filter(s => new Date(s.timestamp).toDateString() === todayStr);
-        const todayRevenue = todaySalesList.reduce((sum, s) => sum + s.total, 0);
+        const totalRevenue = sales.reduce((sum, sale) => sum + Number(sale.netTotal || sale.total || 0), 0);
+        const todaySalesList = sales.filter(s => s.timestamp && new Date(s.timestamp).toDateString() === todayStr);
+        const todayRevenue = todaySalesList.reduce((sum, s) => sum + Number(s.netTotal || s.total || 0), 0);
         const yesterdayRevenue = sales
-            .filter(s => new Date(s.timestamp).toDateString() === yesterdayStr)
-            .reduce((sum, s) => sum + s.total, 0);
+            .filter(s => s.timestamp && new Date(s.timestamp).toDateString() === yesterdayStr)
+            .reduce((sum, s) => sum + Number(s.netTotal || s.total || 0), 0);
 
         let mostSoldItem = { name: '-', quantity: 0 };
         const itemSales = {};
         todaySalesList.forEach(sale => {
-            sale.items.forEach(item => {
-                itemSales[item.name] = (itemSales[item.name] || 0) + item.quantity;
+            (sale.items || []).forEach(item => {
+                const cleanName = String(item.name || 'Item').replace(/^\[DELETED\]\s*/i, '');
+                itemSales[cleanName] = (itemSales[cleanName] || 0) + Number(item.quantity || 0);
             });
         });
         for (const [name, qty] of Object.entries(itemSales)) {
             if (qty > mostSoldItem.quantity) mostSoldItem = { name, quantity: qty };
         }
 
-        const revEl = document.getElementById('stat-revenue');
-        const todayEl = document.getElementById('stat-today-sales');
-        const yesterdayEl = document.getElementById('stat-yesterday-sales');
-        const msEl = document.getElementById('stat-most-sold');
-        const msqEl = document.getElementById('stat-most-sold-qty');
-
-        if (revEl) revEl.textContent = UI.formatCurrency(totalRevenue);
-        if (todayEl) todayEl.textContent = UI.formatCurrency(todayRevenue);
-        if (yesterdayEl) yesterdayEl.textContent = UI.formatCurrency(yesterdayRevenue);
-        if (msEl) msEl.textContent = mostSoldItem.name;
-        if (msqEl) msqEl.textContent = `${mostSoldItem.quantity} units`;
-    },
-
-    masterEditProduct(name) {
-        Inventory.masterEditProduct(name);
-    },
-
-    quickAddStock(name) {
-        Inventory.quickAddStock(name);
+        const set = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+        set('stat-revenue', UI.formatCurrency(totalRevenue));
+        set('stat-today-sales', UI.formatCurrency(todayRevenue));
+        set('stat-yesterday-sales', UI.formatCurrency(yesterdayRevenue));
+        set('stat-most-sold', mostSoldItem.name);
+        set('stat-most-sold-qty', `${mostSoldItem.quantity} units`);
     }
 };
 

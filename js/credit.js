@@ -2,30 +2,46 @@ const Udhaar = {
     cache: {
         customers: []
     },
+    _listenersAttached: false,
 
     async init() {
-        if (!window.supabaseClient) {
-            console.warn("Supabase client not loaded yet.");
-            return;
-        }
+        this.setupListeners();
+        await this.refresh();
+    },
+
+    async refresh() {
+        if (!window.supabaseClient) return;
 
         try {
-            // Fetch customers with their aggregated balance from view
-            const { data: customerBalances, error: cbErr } = await window.supabaseClient.from('customer_balances').select('*');
-            if (cbErr) console.error("Error fetching customer_balances:", cbErr);
-            
-            // Fetch all transactions
-            const { data: transactions, error: txErr } = await window.supabaseClient.from('udhaar_transactions').select('*').order('created_at', { ascending: false });
-            if (txErr) console.error("Error fetching udhaar_transactions:", txErr);
+            const [
+                { data: customers, error: custErr },
+                { data: customerBalances, error: cbErr },
+                { data: transactions, error: txErr }
+            ] = await Promise.all([
+                window.supabaseClient.from('customers').select('*').order('created_at', { ascending: false }),
+                window.supabaseClient.from('customer_balances').select('*'),
+                window.supabaseClient.from('udhaar_transactions').select('*').order('created_at', { ascending: false })
+            ]);
+
+            if (custErr) console.error('Error fetching customers:', custErr);
+            if (cbErr) console.error('Error fetching customer_balances:', cbErr);
+            if (txErr) console.error('Error fetching udhaar_transactions:', txErr);
+
+            const balanceMap = {};
+            (customerBalances || []).forEach(b => {
+                balanceMap[b.customer_id] = parseFloat(b.balance_due || 0);
+            });
 
             const customersMap = {};
-            
-            (customerBalances || []).forEach(c => {
-                customersMap[c.customer_id] = {
-                    id: c.customer_id,
+            (customers || []).forEach(c => {
+                customersMap[c.id] = {
+                    id: c.id,
                     name: c.name,
-                    phone: c.phone,
-                    balance: parseFloat(c.balance_due || 0),
+                    phone: c.phone || '',
+                    address: c.address || '',
+                    notes: c.notes || '',
+                    shop_id: c.shop_id,
+                    balance: balanceMap[c.id] !== undefined ? balanceMap[c.id] : 0,
                     transactions: []
                 };
             });
@@ -35,7 +51,7 @@ const Udhaar = {
                     customersMap[t.customer_id].transactions.push({
                         id: t.id,
                         date: t.created_at,
-                        type: t.type, // 'credit' or 'payment'
+                        type: t.type,
                         amount: parseFloat(t.amount || 0),
                         note: t.note || ''
                     });
@@ -43,175 +59,206 @@ const Udhaar = {
             });
 
             this.cache.customers = Object.values(customersMap);
-            console.log("Supabase Udhaar Initialized.");
-        } catch (e) {
-            console.error("Udhaar init error:", e);
-        }
-        
-        window.Udhaar = this;
-        this.setupListeners();
-        this.renderLedger();
-        
-        window.addEventListener('pageShow', (e) => {
-            if (e.detail.page === 'udhaar') {
-                this.renderLedger();
+            this.renderLedger();
+            if (window.POS && window.POS.populateCustomerDropdown) {
+                window.POS.populateCustomerDropdown();
             }
-        });
+        } catch (e) {
+            console.error('Udhaar refresh error:', e);
+        }
     },
 
     setupListeners() {
+        if (this._listenersAttached) return;
+        this._listenersAttached = true;
+
         const customerForm = document.getElementById('udhaar-customer-form');
         if (customerForm) {
-            customerForm.addEventListener('submit', (e) => {
+            customerForm.addEventListener('submit', async (e) => {
                 e.preventDefault();
                 const fd = new FormData(customerForm);
-                this.addCustomer({
-                    name: fd.get('name'),
-                    phone: fd.get('phone'),
+                const ok = await this.addCustomer({
+                    name: String(fd.get('name') || '').trim(),
+                    phone: String(fd.get('phone') || '').trim(),
+                    address: String(fd.get('address') || '').trim(),
+                    notes: String(fd.get('notes') || '').trim(),
                     openingBalance: parseFloat(fd.get('openingBalance')) || 0
                 });
-                UI.hideModal('udhaar-customer-modal');
-                customerForm.reset();
+                if (ok) {
+                    UI.hideModal('udhaar-customer-modal');
+                    customerForm.reset();
+                }
+            });
+        }
+
+        const editCustomerForm = document.getElementById('udhaar-edit-customer-form');
+        if (editCustomerForm) {
+            editCustomerForm.addEventListener('submit', async (e) => {
+                e.preventDefault();
+                const fd = new FormData(editCustomerForm);
+                const ok = await this.updateCustomer(fd.get('id'), {
+                    name: String(fd.get('name') || '').trim(),
+                    phone: String(fd.get('phone') || '').trim(),
+                    address: String(fd.get('address') || '').trim(),
+                    notes: String(fd.get('notes') || '').trim()
+                });
+                if (ok) {
+                    UI.hideModal('udhaar-edit-customer-modal');
+                }
             });
         }
 
         const transactionForm = document.getElementById('udhaar-transaction-form');
         if (transactionForm) {
-            transactionForm.addEventListener('submit', (e) => {
+            transactionForm.addEventListener('submit', async (e) => {
                 e.preventDefault();
                 const fd = new FormData(transactionForm);
-                this.addTransaction(
+                const ok = await this.addTransaction(
                     fd.get('customerId'),
                     fd.get('type'),
                     parseFloat(fd.get('amount')) || 0,
-                    fd.get('note')
+                    String(fd.get('note') || '').trim()
                 );
-                UI.hideModal('udhaar-transaction-modal');
-                transactionForm.reset();
+                if (ok) {
+                    UI.hideModal('udhaar-transaction-modal');
+                    transactionForm.reset();
+                }
             });
         }
-        
+
         const searchInput = document.getElementById('udhaar-search');
         if (searchInput) {
-            const debouncedSearch = UI.debounce((val) => this.renderLedger(val), 250);
+            const debouncedSearch = UI.debounce((val) => this.renderLedger(val), 200);
             searchInput.addEventListener('input', (e) => debouncedSearch(e.target.value));
         }
-    },
 
-    getData() {
-        return this.cache;
-    },
-
-    saveData(data) {
-        this.renderLedger();
-    },
-
-    addCustomer(customerData) {
-        const newCustomer = {
-            id: crypto.randomUUID(),
-            name: customerData.name,
-            phone: customerData.phone,
-            balance: customerData.openingBalance,
-            transactions: []
-        };
-        
-        this.cache.customers.push(newCustomer);
-        
-        if (customerData.openingBalance > 0) {
-            const txn = {
-                id: crypto.randomUUID(),
-                date: new Date().toISOString(),
-                type: 'credit',
-                amount: customerData.openingBalance,
-                note: 'Opening Balance'
-            };
-            newCustomer.transactions.push(txn);
-        }
-        
-        this._asyncInsertCustomer(newCustomer).catch(console.error);
-        
-        this.saveData(this.cache);
-        UI.showToast('Customer added successfully', 'success');
-    },
-
-    async _asyncInsertCustomer(customer) {
-        let shopId = null;
-        if (window.Store && window.Store._getShopIdByName) {
-            shopId = await window.Store._getShopIdByName(localStorage.getItem('active_shop') || 'Wholesale Shop');
-        }
-        
-        await window.supabaseClient.from('customers').insert({
-            id: customer.id,
-            shop_id: shopId,
-            name: customer.name,
-            phone: customer.phone || null
+        window.addEventListener('pageShow', (e) => {
+            if (e.detail.page === 'udhaar') {
+                this.refresh();
+            }
         });
-        
-        if (customer.balance > 0) {
-            const { data: userData } = await window.supabaseClient.auth.getUser();
-            const userId = userData.user?.id;
-            
-            await window.supabaseClient.from('udhaar_transactions').insert({
-                id: customer.transactions[0].id,
-                customer_id: customer.id,
+    },
+
+    async addCustomer(customerData) {
+        if (!customerData.name) {
+            UI.showToast('Customer name is required.', 'error');
+            return false;
+        }
+
+        try {
+            const activeShop = localStorage.getItem('active_shop') || 'Wholesale Shop';
+            const shopId = await Store._getShopIdByName(activeShop === 'All Shops' ? 'Wholesale Shop' : activeShop);
+            const customerId = crypto.randomUUID();
+
+            const { error: custErr } = await window.supabaseClient.from('customers').insert({
+                id: customerId,
                 shop_id: shopId,
-                type: 'credit',
-                amount: customer.balance,
-                note: 'Opening Balance',
-                created_by: userId
+                name: customerData.name,
+                phone: customerData.phone || null,
+                address: customerData.address || null,
+                notes: customerData.notes || null
             });
+
+            if (custErr) throw new Error(custErr.message || 'Failed to save customer.');
+
+            if (customerData.openingBalance > 0) {
+                const actorId = await Store.getCurrentActorId(shopId);
+                const { error: txErr } = await window.supabaseClient.from('udhaar_transactions').insert({
+                    id: crypto.randomUUID(),
+                    customer_id: customerId,
+                    shop_id: shopId,
+                    type: 'credit',
+                    amount: customerData.openingBalance,
+                    note: 'Opening Balance',
+                    created_by: actorId
+                });
+                if (txErr) throw new Error(txErr.message || 'Customer created, but opening balance failed.');
+            }
+
+            await this.refresh();
+            UI.showToast(`Customer "${customerData.name}" added.`, 'success');
+            return true;
+        } catch (err) {
+            console.error('Add customer error:', err);
+            UI.showToast(err.message || 'Failed to add customer.', 'error');
+            return false;
         }
     },
 
-    addTransaction(customerId, type, amount, note) {
+    openEditCustomerModal(customerId) {
         const customer = this.cache.customers.find(c => c.id === customerId);
         if (!customer) return;
+        const form = document.getElementById('udhaar-edit-customer-form');
+        if (!form) return;
 
-        const txn = {
-            id: crypto.randomUUID(),
-            date: new Date().toISOString(),
-            type: type, // 'credit' or 'payment'
-            amount: amount,
-            note: note || ''
-        };
-
-        customer.transactions.push(txn);
-
-        if (type === 'credit') {
-            customer.balance += amount; // Sale increases balance
-        } else if (type === 'payment') {
-            customer.balance -= amount; // Payment decreases balance
-        }
-
-        this._asyncInsertTransaction(customerId, txn).catch(console.error);
-
-        this.saveData(this.cache);
-        UI.showToast('Transaction saved', 'success');
-        
-        // Refresh details modal if it is open
-        this.viewCustomerDetails(customerId);
+        form.elements['id'].value = customer.id;
+        form.elements['name'].value = customer.name || '';
+        form.elements['phone'].value = customer.phone || '';
+        form.elements['address'].value = customer.address || '';
+        form.elements['notes'].value = customer.notes || '';
+        UI.showModal('udhaar-edit-customer-modal');
     },
 
-    async _asyncInsertTransaction(customerId, txn) {
-        let shopId = null;
-        if (window.Store && window.Store._getShopIdByName) {
-            shopId = await window.Store._getShopIdByName(localStorage.getItem('active_shop') || 'Wholesale Shop');
-        }
-        const { data: userData } = await window.supabaseClient.auth.getUser();
-        const userId = userData.user?.id;
+    async updateCustomer(customerId, updates) {
+        try {
+            const { error } = await window.supabaseClient
+                .from('customers')
+                .update({
+                    name: updates.name,
+                    phone: updates.phone || null,
+                    address: updates.address || null,
+                    notes: updates.notes || null
+                })
+                .eq('id', customerId);
 
-        await window.supabaseClient.from('udhaar_transactions').insert({
-            id: txn.id,
-            customer_id: customerId,
-            shop_id: shopId,
-            type: txn.type,
-            amount: txn.amount,
-            note: txn.note,
-            created_by: userId
-        });
+            if (error) throw new Error(error.message || 'Failed to update customer.');
+
+            await this.refresh();
+            UI.showToast('Customer updated successfully.', 'success');
+            return true;
+        } catch (err) {
+            UI.showToast(err.message || 'Failed to update customer.', 'error');
+            return false;
+        }
+    },
+
+    async addTransaction(customerId, type, amount, note) {
+        const customer = this.cache.customers.find(c => c.id === customerId);
+        if (!customer || amount <= 0) {
+            UI.showToast('Enter a valid amount greater than 0.', 'error');
+            return false;
+        }
+
+        try {
+            const activeShop = localStorage.getItem('active_shop') || 'Wholesale Shop';
+            const shopId = customer.shop_id || await Store._getShopIdByName(activeShop === 'All Shops' ? 'Wholesale Shop' : activeShop);
+            const actorId = await Store.getCurrentActorId(shopId);
+
+            const { error } = await window.supabaseClient.from('udhaar_transactions').insert({
+                id: crypto.randomUUID(),
+                customer_id: customerId,
+                shop_id: shopId,
+                type: type,
+                amount: amount,
+                note: note || null,
+                created_by: actorId
+            });
+
+            if (error) throw new Error(error.message || 'Failed to record transaction.');
+
+            await this.refresh();
+            UI.showToast('Udhaar transaction saved.', 'success');
+            return true;
+        } catch (err) {
+            console.error('Udhaar transaction error:', err);
+            UI.showToast(err.message || 'Failed to save transaction.', 'error');
+            return false;
+        }
     },
 
     openAddCustomerModal() {
+        const form = document.getElementById('udhaar-customer-form');
+        if (form) form.reset();
         UI.showModal('udhaar-customer-modal');
     },
 
@@ -230,12 +277,17 @@ const Udhaar = {
 
         const nameEl = document.getElementById('udhaar-detail-name');
         if (nameEl) nameEl.textContent = customer.name;
-        
+
         const balEl = document.getElementById('udhaar-detail-balance');
         if (balEl) balEl.textContent = UI.formatCurrency(customer.balance);
-        
+
         const phoneEl = document.getElementById('udhaar-detail-contact');
-        if (phoneEl) phoneEl.textContent = customer.phone || 'N/A';
+        if (phoneEl) phoneEl.textContent = customer.phone || 'No phone';
+
+        const addrEl = document.getElementById('udhaar-detail-address');
+        if (addrEl) {
+            addrEl.textContent = [customer.address, customer.notes].filter(Boolean).join(' · ');
+        }
 
         const historyTbody = document.getElementById('udhaar-detail-history');
         if (historyTbody) {
@@ -245,83 +297,103 @@ const Udhaar = {
                     day: '2-digit', month: 'short', year: 'numeric',
                     hour: '2-digit', minute: '2-digit'
                 });
-                const color = t.type === 'credit' ? 'var(--accent-danger)' : 'var(--accent-success)';
-                const typeLabel = t.type === 'credit' ? 'Credit (Sale)' : 'Payment In';
-                
+                const isCredit = t.type === 'credit';
                 return `
                     <tr>
-                        <td style="font-size: 0.8rem; color: var(--text-muted);">${date}</td>
-                        <td><span class="badge" style="background: ${color}20; color: ${color};">${typeLabel}</span></td>
-                        <td style="font-weight: 600; color: ${color};">${UI.formatCurrency(t.amount)}</td>
-                        <td style="font-size: 0.85rem;">${t.note || '-'}</td>
+                        <td style="font-size: 0.78rem; color: var(--text-muted);">${date}</td>
+                        <td><span class="badge ${isCredit ? 'badge-solid' : ''}">${isCredit ? 'Credit' : 'Payment'}</span></td>
+                        <td style="font-weight: 700;">${isCredit ? '+' : '-'}${UI.formatCurrency(t.amount)}</td>
+                        <td style="font-size: 0.82rem;">${UI.escapeHtml(t.note || '-')}</td>
                     </tr>
                 `;
-            }).join('') || '<tr><td colspan="4" style="text-align: center;">No transactions found</td></tr>';
+            }).join('') || '<tr><td colspan="4" style="text-align: center; color: var(--text-muted); padding: 1.5rem;">No transactions recorded yet.</td></tr>';
         }
 
         UI.showModal('udhaar-details-modal');
     },
 
-    deleteCustomer(customerId) {
-        if (!confirm('Are you sure you want to delete this customer and all their transactions?')) return;
-        
-        this.cache.customers = this.cache.customers.filter(c => c.id !== customerId);
-        
-        window.supabaseClient.from('customers').delete().eq('id', customerId).then(({ error }) => {
-            if (error) console.error("Error deleting customer in Supabase:", error);
-        });
-        
-        this.saveData(this.cache);
-        UI.showToast('Customer deleted', 'success');
+    async deleteCustomer(customerId) {
+        const customer = this.cache.customers.find(c => c.id === customerId);
+        if (!customer) return;
+        if (!confirm(`Delete customer "${customer.name}" and all their Udhaar history?`)) return;
+
+        try {
+            const { error } = await window.supabaseClient.from('customers').delete().eq('id', customerId);
+            if (error) throw new Error(error.message || 'Failed to delete customer.');
+
+            await this.refresh();
+            UI.showToast(`Customer "${customer.name}" deleted.`, 'success');
+        } catch (err) {
+            UI.showToast(err.message || 'Failed to delete customer.', 'error');
+        }
     },
 
-    renderLedger(searchQuery = '') {
+    renderLedger(searchQuery = null) {
         const tbody = document.getElementById('udhaar-customers-list');
         const totalEl = document.getElementById('udhaar-total-market');
         if (!tbody || !totalEl) return;
 
-        let totalMarket = 0;
-        let filtered = this.cache.customers;
+        const searchEl = document.getElementById('udhaar-search');
+        const query = (searchQuery !== null ? searchQuery : (searchEl ? searchEl.value : '')).trim().toLowerCase();
 
-        if (searchQuery.trim()) {
-            const q = searchQuery.toLowerCase();
-            filtered = filtered.filter(c => c.name.toLowerCase().includes(q) || (c.phone && c.phone.includes(q)));
+        let filtered = [...this.cache.customers];
+        const activeShop = localStorage.getItem('active_shop') || 'All Shops';
+        if (activeShop !== 'All Shops' && Store.cache.shops.length > 0) {
+            const activeShopObj = Store.cache.shops.find(s => s.name === activeShop);
+            if (activeShopObj) {
+                filtered = filtered.filter(c => !c.shop_id || c.shop_id === activeShopObj.id);
+            }
         }
 
+        if (query) {
+            filtered = filtered.filter(c =>
+                String(c.name || '').toLowerCase().includes(query) ||
+                String(c.phone || '').toLowerCase().includes(query) ||
+                String(c.address || '').toLowerCase().includes(query)
+            );
+        }
+
+        let totalMarket = 0;
+
         tbody.innerHTML = filtered.map(c => {
-            totalMarket += c.balance;
-            
+            totalMarket += Number(c.balance || 0);
+
+            // Transactions are sorted descending (newest at index 0)
             let lastTxnDate = 'No activity';
             if (c.transactions && c.transactions.length > 0) {
-                const latest = c.transactions[c.transactions.length - 1];
-                lastTxnDate = new Date(latest.date).toLocaleDateString();
+                const latest = c.transactions[0];
+                lastTxnDate = new Date(latest.date).toLocaleDateString('en-PK', { day: '2-digit', month: 'short', year: 'numeric' });
             }
-            
+
             return `
                 <tr>
-                    <td data-label="Customer Name">
-                        <div style="font-weight: 600; color: var(--text-main);">${c.name}</div>
+                    <td>
+                        <div style="font-weight: 700;">${UI.escapeHtml(c.name)}</div>
+                        ${c.address ? `<div style="font-size: 0.72rem; color: var(--text-muted);">${UI.escapeHtml(c.address)}</div>` : ''}
                     </td>
-                    <td data-label="Contact" style="color: var(--text-muted);">${c.phone || '-'}</td>
-                    <td data-label="Last Transaction" style="color: var(--text-muted); font-size: 0.85rem;">${lastTxnDate}</td>
-                    <td data-label="Balance Due" style="text-align: right; font-weight: 700; color: ${c.balance > 0 ? 'var(--accent-danger)' : 'var(--text-main)'};">
-                        ${UI.formatCurrency(c.balance)}
+                    <td style="color: var(--text-secondary);">${UI.escapeHtml(c.phone || '-')}</td>
+                    <td style="color: var(--text-muted); font-size: 0.82rem;">${lastTxnDate}</td>
+                    <td style="text-align: right; font-weight: 700;" data-numeric="true">
+                        <span class="badge ${c.balance > 0 ? 'badge-solid' : ''}">${UI.formatCurrency(c.balance)}</span>
                     </td>
-                    <td data-label="Actions" style="text-align: center;">
-                        <button class="btn btn-ghost btn-icon" onclick="window.Udhaar.openTransactionModal('${c.id}')" title="Add Transaction">
+                    <td style="text-align: right; white-space: nowrap;">
+                        <button type="button" class="btn-icon" onclick="window.Udhaar.openTransactionModal('${c.id}')" title="Add Entry">
                             <i class="fas fa-plus"></i>
                         </button>
-                        <button class="btn btn-ghost btn-icon" onclick="window.Udhaar.viewCustomerDetails('${c.id}')" title="View Details">
+                        <button type="button" class="btn-icon" onclick="window.Udhaar.viewCustomerDetails('${c.id}')" title="View Ledger">
                             <i class="fas fa-eye"></i>
                         </button>
-                        <button class="btn btn-ghost btn-icon" style="color: var(--accent-danger);" onclick="window.Udhaar.deleteCustomer('${c.id}')" title="Delete Customer">
-                            <i class="fas fa-trash"></i>
+                        <button type="button" class="btn-icon" onclick="window.Udhaar.openEditCustomerModal('${c.id}')" title="Edit Customer">
+                            <i class="fas fa-pen"></i>
+                        </button>
+                        <button type="button" class="btn-icon" onclick="window.Udhaar.deleteCustomer('${c.id}')" title="Delete Customer">
+                            <i class="fas fa-trash-alt"></i>
                         </button>
                     </td>
                 </tr>
             `;
-        }).join('') || '<tr><td colspan="5" style="text-align: center; padding: 2rem;">No customers found.</td></tr>';
-        
+        }).join('') || '<tr><td colspan="5" style="text-align: center; padding: 2.25rem; color: var(--text-muted);">No customers found.</td></tr>';
+
         totalEl.textContent = UI.formatCurrency(totalMarket);
     }
 };

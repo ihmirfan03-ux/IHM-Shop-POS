@@ -6,27 +6,27 @@ const Analytics = {
         daily: {
             label: 'Today',
             title: 'Daily Sales',
-            subtitle: 'Showing sales completed today.'
+            subtitle: 'Showing completed sales from today.'
         },
         yesterday: {
             label: 'Yesterday',
             title: 'Yesterday Sales',
-            subtitle: 'Showing sales completed yesterday.'
+            subtitle: 'Showing completed sales from yesterday.'
         },
         weekly: {
-            label: 'Last 7 days',
+            label: 'Last 7 Days',
             title: 'Weekly Sales',
-            subtitle: 'Showing all sales from the last 7 days.'
+            subtitle: 'Showing completed sales from the last 7 days.'
         },
         monthly: {
-            label: 'This month',
+            label: 'This Month',
             title: 'Monthly Sales',
-            subtitle: 'Showing sales from the current month.'
+            subtitle: 'Showing completed sales from the current month.'
         },
         previousMonth: {
-            label: 'Previous month',
+            label: 'Previous Month',
             title: 'Previous Month Sales',
-            subtitle: 'Showing every sale completed during the full previous calendar month.'
+            subtitle: 'Showing completed sales from the previous calendar month.'
         }
     },
 
@@ -55,10 +55,7 @@ const Analytics = {
                 if (reportRange && this.ranges[this.activeRange]) {
                     reportRange.value = this.activeRange;
                 }
-
-                // Reset custom date range when standard range tabs are clicked
                 this.clearCustomDateRange();
-
                 this.render();
             });
         });
@@ -71,9 +68,7 @@ const Analytics = {
                         this.activeRange = 'custom';
                         const reportRange = document.getElementById('analytics-report-range');
                         if (reportRange) reportRange.value = 'custom';
-                        document.querySelectorAll('[data-analytics-range]').forEach(tab => {
-                            tab.classList.remove('active');
-                        });
+                        document.querySelectorAll('[data-analytics-range]').forEach(tab => tab.classList.remove('active'));
                         this.render();
                     }
                 });
@@ -83,106 +78,81 @@ const Analytics = {
         const reportRange = document.getElementById('analytics-report-range');
         if (reportRange) {
             reportRange.addEventListener('change', () => {
-                if (reportRange.value === 'custom' && this.hasCustomDateRange()) {
-                    this.activeRange = 'custom';
+                const val = reportRange.value;
+                if (val === 'custom') {
+                    if (this.hasCustomDateRange()) {
+                        this.activeRange = 'custom';
+                        document.querySelectorAll('[data-analytics-range]').forEach(tab => tab.classList.remove('active'));
+                        this.render();
+                    }
+                } else if (this.ranges[val]) {
+                    this.activeRange = val;
                     document.querySelectorAll('[data-analytics-range]').forEach(tab => {
-                        tab.classList.remove('active');
+                        tab.classList.toggle('active', tab.dataset.analyticsRange === val);
                     });
+                    this.clearCustomDateRange();
                     this.render();
                 }
             });
         }
 
         const printButton = document.getElementById('analytics-print-pdf-btn');
-        if (printButton) {
-            printButton.addEventListener('click', () => this.printPdfReport());
-        }
+        if (printButton) printButton.addEventListener('click', () => this.printPdfReport());
 
         const downloadButton = document.getElementById('analytics-download-pdf-btn');
-        if (downloadButton) {
-            downloadButton.addEventListener('click', () => this.downloadPdfReport());
-        }
+        if (downloadButton) downloadButton.addEventListener('click', () => this.downloadPdfReport());
     },
 
     render() {
         if (this.isRendering) return;
         this.isRendering = true;
 
-        const sales = Store.getFilteredSales() || [];
-        const inventory = [...Store.getFilteredInventory(), ...Store.getFilteredAccessories()];
-        const filteredSales = this.getSalesForRange(sales, this.activeRange);
+        try {
+            const sales = Store.getFilteredSales() || [];
+            const inventory = Store.getFilteredAllProducts();
+            const filteredSales = this.getSalesForRange(sales, this.activeRange);
 
-        this.updateRangeCopy();
-        this.updateFinancialSummary(filteredSales);
-        this.calculateMetrics(filteredSales, inventory);
-        
-        // Render Sales & Analytics period comparison summary table
-        this.renderSalesAndAnalyticsSummaryTable(sales, inventory);
-
-        this.renderTopSellers(filteredSales, inventory);
-        this.renderLeastDemanded(filteredSales, inventory);
-        this.renderDetailedPerformance(filteredSales, inventory);
-        this.renderOrders(filteredSales);
-
-        this.isRendering = false;
+            this.updateRangeCopy();
+            this.updateFinancialSummary(filteredSales);
+            this.calculateMetrics(filteredSales, inventory);
+            this.renderSalesAndAnalyticsSummaryTable(sales, inventory);
+            this.renderTopSellers(filteredSales, inventory);
+            this.renderLeastDemanded(filteredSales, inventory);
+            this.renderDetailedPerformance(filteredSales, inventory);
+            this.renderOrders(filteredSales);
+        } finally {
+            this.isRendering = false;
+        }
     },
 
     renderSalesAndAnalyticsSummaryTable(sales, inventory) {
         const tbody = document.getElementById('sales-analytics-summary-body');
         if (!tbody) return;
 
-        // 1. Calculate Today Sales
-        const todayStart = new Date();
-        todayStart.setHours(0, 0, 0, 0);
-        const todayEnd = new Date();
-        todayEnd.setHours(23, 59, 59, 999);
-        const todaySales = sales.filter(s => {
-            const t = new Date(s.timestamp);
-            return !isNaN(t.getTime()) && t >= todayStart && t <= todayEnd;
-        });
+        const now = new Date();
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+        const todayEnd = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
 
-        // 2. Calculate Yesterday Sales
-        const yesterdayStart = new Date();
+        const yesterdayStart = new Date(todayStart);
         yesterdayStart.setDate(yesterdayStart.getDate() - 1);
-        yesterdayStart.setHours(0, 0, 0, 0);
-        const yesterdayEnd = new Date();
+        const yesterdayEnd = new Date(todayEnd);
         yesterdayEnd.setDate(yesterdayEnd.getDate() - 1);
-        yesterdayEnd.setHours(23, 59, 59, 999);
-        const yesterdaySales = sales.filter(s => {
-            const t = new Date(s.timestamp);
-            return !isNaN(t.getTime()) && t >= yesterdayStart && t <= yesterdayEnd;
-        });
 
-        // 3. Calculate This Month Sales
-        const monthStart = new Date();
-        monthStart.setDate(1);
-        monthStart.setHours(0, 0, 0, 0);
-        const monthSales = sales.filter(s => {
-            const t = new Date(s.timestamp);
-            return !isNaN(t.getTime()) && t >= monthStart;
-        });
+        const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+        const prevMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+        const prevMonthEnd = new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999);
 
-        // 4. Calculate full Previous Month Sales
-        const previousMonthStart = new Date();
-        previousMonthStart.setMonth(previousMonthStart.getMonth() - 1, 1);
-        previousMonthStart.setHours(0, 0, 0, 0);
-        const previousMonthEnd = new Date();
-        previousMonthEnd.setDate(0);
-        previousMonthEnd.setHours(23, 59, 59, 999);
-        const previousMonthSales = sales.filter(s => {
+        const inRange = (s, start, end) => {
             const t = new Date(s.timestamp);
-            return !isNaN(t.getTime()) && t >= previousMonthStart && t <= previousMonthEnd;
-        });
+            return !isNaN(t.getTime()) && t >= start && (!end || t <= end);
+        };
 
-        // Helper to compute metrics for a set of sales
         const getStats = (periodSales) => {
-            const revenue = periodSales.reduce((sum, s) => sum + Number(s.total || 0), 0);
+            const revenue = this.getSalesRevenue(periodSales);
             const orders = periodSales.length;
-            const units = periodSales.reduce((sum, s) => {
-                return sum + (s.items || []).reduce((itemSum, item) => itemSum + Number(item.quantity || 0), 0);
-            }, 0);
+            const units = this.getSalesUnits(periodSales);
             const cost = periodSales.reduce((sum, sale) => {
-                return sum + (sale.items || []).reduce((itemSum, item) => {
+                return sum + this.getSaleItems(sale).reduce((itemSum, item) => {
                     const fallback = inventory.find(p => p.id === item.id);
                     const costPrice = Number(item.costPrice ?? fallback?.costPrice ?? 0);
                     return itemSum + (costPrice * Number(item.quantity || 0));
@@ -193,36 +163,22 @@ const Analytics = {
             return { revenue, orders, units, profit, margin };
         };
 
-        const todayStats = getStats(todaySales);
-        const yesterdayStats = getStats(yesterdaySales);
-        const monthStats = getStats(monthSales);
-        const previousMonthStats = getStats(previousMonthSales);
+        const todayStats = getStats(sales.filter(s => inRange(s, todayStart, todayEnd)));
+        const yesterdayStats = getStats(sales.filter(s => inRange(s, yesterdayStart, yesterdayEnd)));
+        const monthStats = getStats(sales.filter(s => inRange(s, monthStart, null)));
+        const previousMonthStats = getStats(sales.filter(s => inRange(s, prevMonthStart, prevMonthEnd)));
         const allTimeStats = getStats(sales);
 
-        // Compute Tomorrow (Projected)
-        const dayOfMonth = new Date().getDate() || 1;
-        const tomorrowStats = {
-            revenue: monthStats.revenue / dayOfMonth,
-            orders: monthStats.orders / dayOfMonth,
-            units: monthStats.units / dayOfMonth,
-            profit: monthStats.profit / dayOfMonth,
-            margin: monthStats.margin
-        };
-
-        // Render rows
         const rows = [
-            { period: 'Today', stats: todayStats, isProjected: false },
-            { period: 'Yesterday', stats: yesterdayStats, isProjected: false },
-            { period: 'Tomorrow (Projected)', stats: tomorrowStats, isProjected: true },
-            { period: 'This Month', stats: monthStats, isProjected: false },
-            { period: 'Previous Month', stats: previousMonthStats, isProjected: false },
-            { period: 'All Time (Total)', stats: allTimeStats, isProjected: false }
+            { period: 'Today', stats: todayStats },
+            { period: 'Yesterday', stats: yesterdayStats },
+            { period: 'This Month', stats: monthStats },
+            { period: 'Previous Month', stats: previousMonthStats },
+            { period: 'All Time (Loaded)', stats: allTimeStats }
         ];
 
         const isEmployee = window.isCostPriceAllowed ? !window.isCostPriceAllowed() : (localStorage.getItem('user_role') !== 'admin');
-
-        // Hide headers dynamically
-        const thead = document.querySelector('#sales-analytics-summary-body').previousElementSibling;
+        const thead = tbody.previousElementSibling;
         if (thead) {
             const headers = thead.querySelectorAll('th');
             if (headers.length >= 6) {
@@ -233,36 +189,26 @@ const Analytics = {
 
         tbody.innerHTML = rows.map(row => {
             const s = row.stats;
-            const revenueText = UI.formatCurrency(s.revenue) + (row.isProjected ? ' <span style="font-size: 0.7rem; color: var(--text-muted);">[Proj]</span>' : '');
-            const ordersText = row.isProjected ? s.orders.toFixed(1) : s.orders.toLocaleString();
-            const unitsText = row.isProjected ? s.units.toFixed(1) : s.units.toLocaleString();
-            const profitText = UI.formatCurrency(s.profit) + (row.isProjected ? ' <span style="font-size: 0.7rem; color: var(--text-muted);">[Proj]</span>' : '');
-            const marginStyle = s.margin >= 40 ? 'color: var(--accent-success);' : s.margin >= 20 ? 'color: var(--text-main);' : 'color: var(--accent-danger);';
-
             return `
-                <tr style="${row.isProjected ? 'background: rgba(255, 255, 255, 0.015); font-style: italic;' : ''}">
-                    <td>
-                        <span style="font-weight: 700; ${row.isProjected ? 'color: var(--text-muted);' : 'color: var(--text-main);'}">
-                            ${row.period}
-                        </span>
-                    </td>
-                    <td style="font-weight: 700; color: var(--text-main);">${revenueText}</td>
-                    <td style="font-weight: 600;">${ordersText}</td>
-                    <td style="font-weight: 600;">${unitsText}</td>
-                    ${isEmployee ? '' : `<td style="font-weight: 700; color: var(--accent-success);">${profitText}</td>`}
-                    ${isEmployee ? '' : `<td style="font-weight: 700; ${marginStyle}">${s.margin.toFixed(1)}%</td>`}
+                <tr>
+                    <td style="font-weight: 700;">${row.period}</td>
+                    <td style="font-weight: 700;" data-numeric="true">${UI.formatCurrency(s.revenue)}</td>
+                    <td data-numeric="true">${s.orders.toLocaleString()}</td>
+                    <td data-numeric="true">${s.units.toLocaleString()}</td>
+                    ${isEmployee ? '' : `<td style="font-weight: 700;" data-numeric="true">${UI.formatCurrency(s.profit)}</td>`}
+                    ${isEmployee ? '' : `<td style="font-weight: 600;" data-numeric="true">${s.margin.toFixed(1)}%</td>`}
                 </tr>
             `;
         }).join('');
     },
 
     getSalesForRange(sales, range) {
-        const window = this.getRangeWindow(range);
-        if (!window) return this.sortSales(sales);
+        const win = this.getRangeWindow(range);
+        if (!win) return this.sortSales(sales);
 
         return this.sortSales(sales.filter(sale => {
             const timestamp = new Date(sale?.timestamp);
-            return !Number.isNaN(timestamp.getTime()) && timestamp >= window.start && timestamp <= window.end;
+            return !Number.isNaN(timestamp.getTime()) && timestamp >= win.start && timestamp <= win.end;
         }));
     },
 
@@ -270,37 +216,27 @@ const Analytics = {
         const now = new Date();
 
         if (range === 'custom') {
-            const rangeDates = this.getCustomDateRange();
-            if (!rangeDates) return null;
-            return rangeDates;
+            return this.getCustomDateRange();
         }
-
         if (range === 'weekly') {
             const start = new Date(now);
             start.setDate(now.getDate() - 6);
             start.setHours(0, 0, 0, 0);
             return { start, end: now };
         }
-
         if (range === 'monthly') {
-            return {
-                start: new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0),
-                end: now
-            };
+            return { start: new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0), end: now };
         }
-
         if (range === 'previousMonth') {
             return {
                 start: new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0),
                 end: new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999)
             };
         }
-
         if (range === 'yesterday') {
             const start = new Date(now);
             start.setDate(now.getDate() - 1);
             start.setHours(0, 0, 0, 0);
-
             const end = new Date(now);
             end.setDate(now.getDate() - 1);
             end.setHours(23, 59, 59, 999);
@@ -314,11 +250,9 @@ const Analytics = {
 
     sortSales(sales) {
         return [...sales].sort((a, b) => {
-            const timeA = a && a.timestamp ? new Date(a.timestamp).getTime() : 0;
-            const timeB = b && b.timestamp ? new Date(b.timestamp).getTime() : 0;
-            const validA = Number.isNaN(timeA) ? 0 : timeA;
-            const validB = Number.isNaN(timeB) ? 0 : timeB;
-            return validB - validA;
+            const timeA = a?.timestamp ? new Date(a.timestamp).getTime() : 0;
+            const timeB = b?.timestamp ? new Date(b.timestamp).getTime() : 0;
+            return (Number.isNaN(timeB) ? 0 : timeB) - (Number.isNaN(timeA) ? 0 : timeA);
         });
     },
 
@@ -340,27 +274,20 @@ const Analytics = {
         const to = document.getElementById('analytics-date-to');
         const fromValue = from?.value || to?.value;
         const toValue = to?.value || from?.value;
-
         if (!fromValue || !toValue) return null;
 
         const start = this.parseDateInput(fromValue, false);
         const end = this.parseDateInput(toValue, true);
         if (!start || !end) return null;
-
         if (start > end) {
-            return {
-                start: this.parseDateInput(toValue, false),
-                end: this.parseDateInput(fromValue, true)
-            };
+            return { start: this.parseDateInput(toValue, false), end: this.parseDateInput(fromValue, true) };
         }
-
         return { start, end };
     },
 
     parseDateInput(value, endOfDay = false) {
         const [year, month, day] = String(value || '').split('-').map(Number);
         if (!year || !month || !day) return null;
-
         return endOfDay
             ? new Date(year, month - 1, day, 23, 59, 59, 999)
             : new Date(year, month - 1, day, 0, 0, 0, 0);
@@ -368,14 +295,13 @@ const Analytics = {
 
     updateRangeCopy() {
         if (this.activeRange === 'custom') {
-            const window = this.getRangeWindow('custom');
-            const dateStr = window ? this.formatDateRange(window.start, window.end) : 'Selected Date Range';
+            const win = this.getRangeWindow('custom');
+            const dateStr = win ? this.formatDateRange(win.start, win.end) : 'Selected Date Range';
             this.setText('analytics-range-label', 'Custom Range');
             this.setText('analytics-range-title', dateStr);
-            this.setText('analytics-range-subtitle', 'Showing sales completed inside the selected date range.');
+            this.setText('analytics-range-subtitle', 'Showing completed sales within the selected date range.');
             return;
         }
-
         const config = this.ranges[this.activeRange] || this.ranges.daily;
         this.setText('analytics-range-label', config.label);
         this.setText('analytics-range-title', config.title);
@@ -406,21 +332,18 @@ const Analytics = {
 
         const totalProfit = totalRevenue - totalCost;
         const margin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
+        const isAllowedCost = window.isCostPriceAllowed && window.isCostPriceAllowed();
+
         const lowStockValue = inventory
-            .filter(p => Number(p.quantity || 0) <= Number(p.lowStock || 0))
-            .reduce((sum, p) => sum + (Number(p.costPrice || 0) * Number(p.quantity || 0)), 0);
+            .filter(p => Number(p.quantity || 0) <= Number(p.lowStock || 5))
+            .reduce((sum, p) => {
+                const unit = isAllowedCost && p.costPrice > 0 ? p.costPrice : p.price;
+                return sum + (Number(unit || 0) * Number(p.quantity || 0));
+            }, 0);
 
         this.setText('analytic-total-profit', UI.formatCurrency(totalProfit));
         this.setText('analytic-margin', `${margin.toFixed(1)}%`);
         this.setText('analytic-loss', UI.formatCurrency(lowStockValue));
-
-        const isEmployee = window.isCostPriceAllowed ? !window.isCostPriceAllowed() : (localStorage.getItem('user_role') !== 'admin');
-        ['analytic-total-profit', 'analytic-margin'].forEach(id => {
-            const el = document.getElementById(id);
-            if (el && el.parentElement) {
-                el.parentElement.style.display = isEmployee ? 'none' : '';
-            }
-        });
     },
 
     renderTopSellers(sales, inventory) {
@@ -432,7 +355,7 @@ const Analytics = {
             .slice(0, 6);
 
         if (sorted.length === 0) {
-            container.innerHTML = this.getEmptyState('No items sold in this range yet.');
+            container.innerHTML = this.getEmptyState('No items sold in this period.');
             return;
         }
 
@@ -459,12 +382,12 @@ const Analytics = {
         sales.forEach(sale => this.getSaleItems(sale).forEach(item => soldIds.add(item.id)));
 
         const notSold = inventory
-            .filter(product => !soldIds.has(product.id))
+            .filter(product => !soldIds.has(product.id) && Number(product.quantity || 0) > 0)
             .sort((a, b) => Number(b.quantity || 0) - Number(a.quantity || 0))
             .slice(0, 6);
 
         if (notSold.length === 0) {
-            container.innerHTML = this.getEmptyState('Every stocked item sold in this range.');
+            container.innerHTML = this.getEmptyState('All in-stock items moved during this period.');
             return;
         }
 
@@ -473,10 +396,10 @@ const Analytics = {
                 <div class="analytics-rank"><i class="fas fa-box"></i></div>
                 <div class="analytics-list-main">
                     <div class="analytics-list-title">${this.escapeHtml(product.name)}</div>
-                    <div class="analytics-list-meta">${this.escapeHtml(product.type)}</div>
+                    <div class="analytics-list-meta">${this.escapeHtml(product.type)} &middot; ${this.escapeHtml(product.shop)}</div>
                 </div>
                 <div class="analytics-list-value">
-                    <strong>${Number(product.quantity || 0).toLocaleString()} stock</strong>
+                    <strong>${Number(product.quantity || 0).toLocaleString()} in stock</strong>
                     <span>0 sold</span>
                 </div>
             </div>
@@ -487,24 +410,27 @@ const Analytics = {
         const container = document.getElementById('detailed-item-performance');
         if (!container) return;
 
+        const isEmployee = window.isCostPriceAllowed ? !window.isCostPriceAllowed() : (localStorage.getItem('user_role') !== 'admin');
+        const colCount = isEmployee ? 4 : 5;
+
         const sorted = this.getItemStats(sales, inventory)
             .sort((a, b) => b.revenue - a.revenue || b.qty - a.qty);
 
         if (sorted.length === 0) {
-            container.innerHTML = '<tr><td colspan="6" style="text-align:center; padding: 2rem; color: var(--text-muted);">No items sold in this range</td></tr>';
+            container.innerHTML = `<tr><td colspan="${colCount}" style="text-align:center; padding: 2rem; color: var(--text-muted);">No items sold in this period.</td></tr>`;
             return;
         }
 
         container.innerHTML = sorted.map(item => `
             <tr>
                 <td>
-                    <div style="font-weight: 700; color: var(--text-main);">${this.escapeHtml(item.name)}</div>
-                    <div style="font-size: 0.75rem; color: var(--text-muted);">${this.escapeHtml(item.type)} | ${this.escapeHtml(item.style)}</div>
+                    <div style="font-weight: 700;">${this.escapeHtml(item.name)}</div>
+                    <div style="font-size: 0.72rem; color: var(--text-muted);">${this.escapeHtml(item.type)}</div>
                 </td>
-                <td style="font-weight: 800;">${item.qty.toLocaleString()}</td>
-                <td style="font-weight: 800; color: var(--accent-success);">${UI.formatCurrency(item.revenue)}</td>
-                <td style="font-weight: 800;">${UI.formatCurrency(item.profit)}</td>
-                <td style="font-size: 0.75rem; color: var(--text-muted);">${this.formatDate(item.lastSold)}</td>
+                <td style="font-weight: 700;" data-numeric="true">${item.qty.toLocaleString()}</td>
+                <td style="font-weight: 700;" data-numeric="true">${UI.formatCurrency(item.revenue)}</td>
+                ${isEmployee ? '' : `<td style="font-weight: 700;" data-numeric="true">${UI.formatCurrency(item.profit)}</td>`}
+                <td style="font-size: 0.78rem; color: var(--text-muted);">${this.formatDate(item.lastSold)}</td>
             </tr>
         `).join('');
     },
@@ -514,29 +440,29 @@ const Analytics = {
         if (!container) return;
 
         if (sales.length === 0) {
-            container.innerHTML = this.getEmptyState('No orders found for this range.');
+            container.innerHTML = this.getEmptyState('No orders found for this period.');
             return;
         }
 
-        container.innerHTML = sales.slice(0, 12).map(sale => {
+        container.innerHTML = sales.slice(0, 15).map(sale => {
             const saleItems = this.getSaleItems(sale);
             const units = saleItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
             const itemPreview = saleItems
                 .slice(0, 3)
-                .map(item => `${this.escapeHtml(item.name)} x${Number(item.quantity || 0)}`)
+                .map(item => `${this.escapeHtml(String(item.name || 'Item').replace(/^\[DELETED\]\s*/i, ''))} x${Number(item.quantity || 0)}`)
                 .join(', ');
             const extraItems = saleItems.length > 3 ? ` +${saleItems.length - 3} more` : '';
 
             return `
-                <div class="analytics-order-card">
+                <div class="analytics-order-card" style="cursor: pointer;" onclick="window.viewReceipt('${sale.id}')">
                     <div class="analytics-order-main">
-                        <div class="analytics-order-title">${this.escapeHtml(sale.id || 'Sale')}</div>
-                        <div class="analytics-order-meta">${this.formatDateTime(sale.timestamp)} | ${units} units | ${this.escapeHtml(sale.paymentMethod || 'payment')}</div>
+                        <div class="analytics-order-title font-mono">#${this.escapeHtml(sale.displayId || sale.id.substring(0, 8))}</div>
+                        <div class="analytics-order-meta">${this.formatDateTime(sale.timestamp)} &middot; ${units} units &middot; ${this.escapeHtml(sale.paymentMethod || 'cash').toUpperCase()}</div>
                         <div class="analytics-order-meta">${itemPreview}${extraItems}</div>
                     </div>
                     <div class="analytics-order-value">
-                        <strong>${UI.formatCurrency(Number(sale.total || 0))}</strong>
-                        <span>${sale.discount ? `Discount ${UI.formatCurrency(Number(sale.discount || 0))}` : 'No discount'}</span>
+                        <strong>${UI.formatCurrency(Number(sale.netTotal || sale.total || 0))}</strong>
+                        <span>${sale.discount > 0 ? `Disc ${UI.formatCurrency(sale.discount)}` : 'No discount'}</span>
                     </div>
                 </div>
             `;
@@ -548,26 +474,19 @@ const Analytics = {
         const range = select?.value || this.activeRange || 'daily';
 
         if (range === 'custom' && !this.hasCustomDateRange()) {
-            alert('Please choose a start date and end date before printing a selected-range report.');
+            UI.showToast('Select a start and end date first.', 'error');
             return;
         }
 
         const sales = Store.getFilteredSales() || [];
-        const inventory = [...Store.getFilteredInventory(), ...Store.getFilteredAccessories()];
+        const inventory = Store.getFilteredAllProducts();
         const filteredSales = this.getSalesForRange(sales, range);
-        const itemStats = this.getItemStats(filteredSales, inventory)
-            .sort((a, b) => b.revenue - a.revenue || b.qty - a.qty);
+        const itemStats = this.getItemStats(filteredSales, inventory).sort((a, b) => b.revenue - a.revenue || b.qty - a.qty);
         const metrics = this.getReportMetrics(filteredSales, inventory);
         const periodLabel = this.getReportPeriodLabel(range);
         const report = this.getOrCreateReportContainer();
 
-        report.innerHTML = this.buildReportHtml({
-            range,
-            periodLabel,
-            sales: filteredSales,
-            itemStats,
-            metrics
-        });
+        report.innerHTML = this.buildReportHtml({ range, periodLabel, sales: filteredSales, itemStats, metrics });
 
         document.body.classList.add('printing-sales-report');
         window.addEventListener('afterprint', () => {
@@ -578,60 +497,48 @@ const Analytics = {
 
     downloadPdfReport() {
         if (typeof html2pdf === 'undefined') {
-            alert('PDF library is loading or failed to load. Please try again in a moment or refresh the page.');
+            UI.showToast('PDF library failed to load. Please refresh the page.', 'error');
             return;
         }
-        
+
         const btn = document.getElementById('analytics-download-pdf-btn');
-        const originalText = btn.innerHTML;
-        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Generating...';
-        btn.disabled = true;
+        const originalHtml = btn ? btn.innerHTML : '';
+        if (btn) {
+            btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Generating...';
+            btn.disabled = true;
+        }
 
         const select = document.getElementById('analytics-report-range');
         const range = select?.value || this.activeRange || 'daily';
 
         if (range === 'custom' && !this.hasCustomDateRange()) {
-            alert('Please choose a start date and end date before downloading a selected-range report.');
-            btn.innerHTML = originalText;
-            btn.disabled = false;
+            UI.showToast('Select a start and end date first.', 'error');
+            if (btn) { btn.innerHTML = originalHtml; btn.disabled = false; }
             return;
         }
 
         const sales = Store.getFilteredSales() || [];
-        const inventory = [...Store.getFilteredInventory(), ...Store.getFilteredAccessories()];
+        const inventory = Store.getFilteredAllProducts();
         const filteredSales = this.getSalesForRange(sales, range);
-        const itemStats = this.getItemStats(filteredSales, inventory)
-            .sort((a, b) => b.revenue - a.revenue || b.qty - a.qty);
+        const itemStats = this.getItemStats(filteredSales, inventory).sort((a, b) => b.revenue - a.revenue || b.qty - a.qty);
         const metrics = this.getReportMetrics(filteredSales, inventory);
         const periodLabel = this.getReportPeriodLabel(range);
-        const report = this.getOrCreateReportContainer();
-
-        report.innerHTML = this.buildReportHtml({
-            range,
-            periodLabel,
-            sales: filteredSales,
-            itemStats,
-            metrics
-        });
+        const reportHtml = this.buildReportHtml({ range, periodLabel, sales: filteredSales, itemStats, metrics });
 
         const opt = {
-            margin:       10,
-            filename:     `IHM_Sales_Report_${periodLabel.replace(/ /g, '_')}.pdf`,
-            image:        { type: 'jpeg', quality: 1 },
-            html2canvas:  { scale: 2, useCORS: true, logging: false },
-            jsPDF:        { unit: 'mm', format: 'a4', orientation: 'portrait' }
+            margin: 10,
+            filename: `IHM_Shop_Sales_Report_${periodLabel.replace(/[^a-z0-9]/gi, '_')}.pdf`,
+            image: { type: 'jpeg', quality: 0.98 },
+            html2canvas: { scale: 2, useCORS: true, logging: false },
+            jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
         };
 
-        // Pass the raw HTML string directly to html2pdf.
-        // This avoids any CSS 'display: none' issues from the wrapper container.
-        html2pdf().set(opt).from(report.innerHTML).save().then(() => {
-            btn.innerHTML = originalText;
-            btn.disabled = false;
+        html2pdf().set(opt).from(reportHtml).save().then(() => {
+            if (btn) { btn.innerHTML = originalHtml; btn.disabled = false; }
         }).catch(err => {
             console.error('PDF Generation Error:', err);
-            alert('Failed to generate PDF. Please try again.');
-            btn.innerHTML = originalText;
-            btn.disabled = false;
+            UI.showToast('Failed to generate PDF report.', 'error');
+            if (btn) { btn.innerHTML = originalHtml; btn.disabled = false; }
         });
     },
 
@@ -659,25 +566,19 @@ const Analytics = {
         const profit = revenue - cost;
         const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
         const averageOrder = orders > 0 ? revenue / orders : 0;
-
         return { revenue, orders, units, cost, profit, margin, averageOrder };
     },
 
     getReportPeriodLabel(range) {
-        const window = this.getRangeWindow(range);
-        if (!window) return 'All sales';
-        return this.formatDateRange(window.start, window.end);
+        const win = this.getRangeWindow(range);
+        if (!win) return 'All Sales';
+        return this.formatDateRange(win.start, win.end);
     },
 
     buildReportHtml({ range, periodLabel, sales, itemStats, metrics }) {
         const title = this.getReportTitle(range);
-        const generatedAt = new Date().toLocaleString([], {
-            year: 'numeric',
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-        });
+        const generatedAt = new Date().toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const allowedCost = window.isCostPriceAllowed && window.isCostPriceAllowed();
 
         const itemRows = itemStats.length > 0
             ? itemStats.map(item => {
@@ -685,38 +586,33 @@ const Analytics = {
                 return `
                     <tr>
                         <td>${this.escapeHtml(item.name)}</td>
-                        <td>${this.escapeHtml(item.type)} / ${this.escapeHtml(item.style)}</td>
+                        <td>${this.escapeHtml(item.type)}</td>
                         <td>${item.qty.toLocaleString()}</td>
                         <td>${UI.formatCurrency(unitPrice)}</td>
                         <td>${UI.formatCurrency(item.revenue)}</td>
-                        <td>${UI.formatCurrency(item.profit)}</td>
+                        ${allowedCost ? `<td>${UI.formatCurrency(item.profit)}</td>` : ''}
                         <td>${this.formatDate(item.lastSold)}</td>
                     </tr>
                 `;
             }).join('')
-            : '<tr><td colspan="9" class="sales-report-empty">No items sold in this period.</td></tr>';
+            : `<tr><td colspan="${allowedCost ? 7 : 6}" class="sales-report-empty">No items sold in this period.</td></tr>`;
 
         const orderRows = sales.length > 0
             ? sales.map(sale => {
                 const units = this.getSaleItems(sale).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
                 const items = this.getSaleItems(sale)
-                    .map(item => {
-                        let name = item.name || (item.product ? item.product.name : 'Unknown');
-                        name = name.replace(/^\[DELETED\]\s*/i, '');
-                        const price = Number(item.price || item.unit_final_price || 0);
-                        return `${this.escapeHtml(name)} x${Number(item.quantity || 0)} @ ${UI.formatCurrency(price)}`;
-                    })
+                    .map(item => `${this.escapeHtml(String(item.name || 'Item').replace(/^\[DELETED\]\s*/i, ''))} x${Number(item.quantity || 0)} @ ${UI.formatCurrency(item.price)}`)
                     .join('<br>');
 
                 return `
                     <tr>
-                        <td>${this.escapeHtml(sale.id || 'Sale')}</td>
+                        <td>#${this.escapeHtml(sale.displayId || String(sale.id).substring(0, 8))}</td>
                         <td>${this.formatDateTime(sale.timestamp)}</td>
                         <td>${units.toLocaleString()}</td>
                         <td>${items || '-'}</td>
-                        <td>${this.escapeHtml(sale.paymentMethod || '-')}</td>
+                        <td>${this.escapeHtml(sale.paymentMethod || '-').toUpperCase()}</td>
                         <td>${UI.formatCurrency(Number(sale.discount || 0))}</td>
-                        <td>${UI.formatCurrency(Number(sale.total || 0))}</td>
+                        <td>${UI.formatCurrency(Number(sale.netTotal || sale.total || 0))}</td>
                     </tr>
                 `;
             }).join('')
@@ -726,7 +622,7 @@ const Analytics = {
             <div class="sales-report-document">
                 <header class="sales-report-header">
                     <div>
-                        <p>IHM Shop Sales Analytics</p>
+                        <p>IHM Shop &middot; Mobile Retail POS</p>
                         <h1>${this.escapeHtml(title)}</h1>
                         <span>${this.escapeHtml(periodLabel)}</span>
                     </div>
@@ -734,25 +630,25 @@ const Analytics = {
                 </header>
 
                 <section class="sales-report-summary">
-                    <div><span>Total Sales</span><strong>${UI.formatCurrency(metrics.revenue)}</strong></div>
+                    <div><span>Net Sales</span><strong>${UI.formatCurrency(metrics.revenue)}</strong></div>
                     <div><span>Orders</span><strong>${metrics.orders.toLocaleString()}</strong></div>
-                    <div><span>Items Sold</span><strong>${metrics.units.toLocaleString()}</strong></div>
-                    <div><span>Net Profit</span><strong>${UI.formatCurrency(metrics.profit)}</strong></div>
-                    <div><span>Margin</span><strong>${metrics.margin.toFixed(1)}%</strong></div>
+                    <div><span>Units Sold</span><strong>${metrics.units.toLocaleString()}</strong></div>
+                    ${allowedCost ? `<div><span>Net Profit</span><strong>${UI.formatCurrency(metrics.profit)}</strong></div>` : ''}
+                    ${allowedCost ? `<div><span>Margin</span><strong>${metrics.margin.toFixed(1)}%</strong></div>` : ''}
                     <div><span>Average Order</span><strong>${UI.formatCurrency(metrics.averageOrder)}</strong></div>
                 </section>
 
                 <section class="sales-report-section">
-                    <h2>Sold Item Details</h2>
+                    <h2>Sold Item Breakdown</h2>
                     <table>
                         <thead>
                             <tr>
-                                <th>Item Name</th>
-                                <th>Type / Style</th>
+                                <th>Product</th>
+                                <th>Category</th>
                                 <th>Qty</th>
-                                <th>Unit Price</th>
-                                <th>Total Price</th>
-                                <th>Profit</th>
+                                <th>Avg Price</th>
+                                <th>Revenue</th>
+                                ${allowedCost ? '<th>Profit</th>' : ''}
                                 <th>Last Sold</th>
                             </tr>
                         </thead>
@@ -765,7 +661,7 @@ const Analytics = {
                     <table>
                         <thead>
                             <tr>
-                                <th>Order ID</th>
+                                <th>Invoice</th>
                                 <th>Date</th>
                                 <th>Qty</th>
                                 <th>Items</th>
@@ -783,94 +679,33 @@ const Analytics = {
 
     getReportTitle(range) {
         if (range === 'custom') return 'Selected Range Sales Report';
+        if (range === 'yesterday') return 'Yesterday Sales Report';
         if (range === 'weekly') return 'Weekly Sales Report';
         if (range === 'monthly') return 'This Month Sales Report';
         if (range === 'previousMonth') return 'Previous Month Sales Report';
         return 'Daily Sales Report';
     },
+
     getItemStats(sales, inventory) {
         const stats = {};
 
-        inventory.forEach(item => {
-            if (item.variants && item.variants.length > 0) {
-                item.variants.forEach(v => {
-                    const key = [
-                        item.id || item.name,
-                        item.name,
-                        v.color || 'N/A',
-                        v.size || 'N/A'
-                    ].join('|');
-
-                    if (!stats[key]) {
-                        stats[key] = {
-                            id: item.id,
-                            name: item.name || 'Unknown item',
-                            type: item.type || 'Item',
-                            style: item.style || 'Standard',
-                            color: v.color || 'N/A',
-                            size: v.size || 'N/A',
-                            qty: 0,
-                            revenue: 0,
-                            cost: 0,
-                            profit: 0,
-                            lastSold: null
-                        };
-                    }
-                });
-            } else {
-                const key = [
-                    item.id || item.name,
-                    item.name,
-                    item.color || 'N/A',
-                    item.size || 'N/A'
-                ].join('|');
-
-                if (!stats[key]) {
-                    stats[key] = {
-                        id: item.id,
-                        name: item.name || 'Unknown item',
-                        type: item.type || 'Item',
-                        style: item.style || 'Standard',
-                        color: item.color || 'N/A',
-                        size: item.size || 'N/A',
-                        qty: 0,
-                        revenue: 0,
-                        cost: 0,
-                        profit: 0,
-                        lastSold: null
-                    };
-                }
-            }
-        });
-
         sales.forEach(sale => {
             this.getSaleItems(sale).forEach(item => {
-                // Support both local JSON format and Supabase relational format
-                const productId = item.id || item.product_id;
-                let productName = item.name || (item.product ? item.product.name : null);
+                const productId = item.id || item.product_id || '';
+                const fallback = inventory.find(p => p.id === productId) || {};
+                let productName = item.name || fallback.name || 'Unknown Product';
+                productName = String(productName).replace(/^\[DELETED\]\s*/i, '');
+
                 const quantity = Number(item.quantity || 0);
                 const price = Number(item.price || item.unit_final_price || 0);
-                const cost = Number(item.costPrice || item.unit_cost_price || 0);
-
-                const fallback = inventory.find(p => p.id === productId) || {};
-                
-                if (!productName && fallback.name) productName = fallback.name;
-                if (!productName) productName = 'Unknown item';
-                
-                // Strip [DELETED] prefix for analytics display
-                productName = productName.replace(/^\[DELETED\]\s*/i, '');
-
-                const key = [
-                    productId || productName,
-                    productName
-                ].join('|');
+                const cost = Number(item.costPrice ?? fallback.costPrice ?? 0);
+                const key = productId || productName;
 
                 if (!stats[key]) {
                     stats[key] = {
                         id: productId,
                         name: productName,
                         type: item.type || fallback.type || 'Item',
-                        style: item.style || fallback.style || 'Standard',
                         qty: 0,
                         revenue: 0,
                         cost: 0,
@@ -884,17 +719,17 @@ const Analytics = {
                 stats[key].cost += cost * quantity;
                 stats[key].profit = stats[key].revenue - stats[key].cost;
 
-                if (new Date(sale.timestamp) > new Date(stats[key].lastSold)) {
+                if (sale.timestamp && (!stats[key].lastSold || new Date(sale.timestamp) > new Date(stats[key].lastSold))) {
                     stats[key].lastSold = sale.timestamp;
                 }
             });
         });
 
-        return Object.values(stats);
+        return Object.values(stats).filter(s => s.qty > 0);
     },
 
     getSalesRevenue(sales) {
-        return sales.reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+        return sales.reduce((sum, sale) => sum + Number(sale.netTotal || sale.total || 0), 0);
     },
 
     getSalesUnits(sales) {
@@ -913,60 +748,39 @@ const Analytics = {
     },
 
     getEmptyState(message) {
-        return `
-            <div class="analytics-empty">
-                <i class="fas fa-chart-line" style="display: block; opacity: 0.35; margin-bottom: 0.75rem;"></i>
-                ${this.escapeHtml(message)}
-            </div>
-        `;
+        return `<div class="analytics-empty">${this.escapeHtml(message)}</div>`;
     },
 
     formatDate(timestamp) {
         if (!timestamp) return '-';
         const date = new Date(timestamp);
-        if (Number.isNaN(date.getTime())) return 'Unknown';
+        if (Number.isNaN(date.getTime())) return '-';
         return date.toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
     },
 
     formatDateLong(timestamp) {
         if (!timestamp) return '-';
         const date = new Date(timestamp);
-        if (Number.isNaN(date.getTime())) return 'Unknown';
+        if (Number.isNaN(date.getTime())) return '-';
         return date.toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' });
     },
 
     formatDateRange(start, end) {
         const startDate = new Date(start);
         const endDate = new Date(end);
-
-        if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
-            return 'Selected Date Range';
-        }
-
-        const sameDay = startDate.toDateString() === endDate.toDateString();
-        if (sameDay) return this.formatDateLong(startDate);
-
+        if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) return 'Selected Date Range';
+        if (startDate.toDateString() === endDate.toDateString()) return this.formatDateLong(startDate);
         return `${this.formatDateLong(startDate)} to ${this.formatDateLong(endDate)}`;
     },
 
     formatDateTime(timestamp) {
         const date = new Date(timestamp);
-        if (Number.isNaN(date.getTime())) return 'Unknown date';
-        return date.toLocaleString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit'
-        });
+        if (Number.isNaN(date.getTime())) return '-';
+        return date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
     },
 
     escapeHtml(value) {
-        return String(value ?? '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#039;');
+        return UI.escapeHtml(value);
     }
 };
 

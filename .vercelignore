@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+abc/
+desktop-app/
+Downloads/
+.zyro-build-cache/
+.git/
+*.exe
+*.zip
+*.log
