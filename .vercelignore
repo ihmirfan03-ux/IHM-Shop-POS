@@ -9,3 +9,6 @@ Downloads/
 *.exe
 *.zip
 *.log
+setup_pins_and_accounts.sql
+supabase/
+*.sql
