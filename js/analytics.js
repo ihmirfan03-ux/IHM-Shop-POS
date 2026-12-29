@@ -148,19 +148,14 @@ const Analytics = {
         };
 
         const getStats = (periodSales) => {
-            const revenue = this.getSalesRevenue(periodSales);
-            const orders = periodSales.length;
-            const units = this.getSalesUnits(periodSales);
-            const cost = periodSales.reduce((sum, sale) => {
-                return sum + this.getSaleItems(sale).reduce((itemSum, item) => {
-                    const fallback = inventory.find(p => p.id === item.id);
-                    const costPrice = Number(item.costPrice ?? fallback?.costPrice ?? 0);
-                    return itemSum + (costPrice * Number(item.quantity || 0));
-                }, 0);
-            }, 0);
-            const profit = revenue - cost;
-            const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
-            return { revenue, orders, units, profit, margin };
+            const fin = Store.calculateFinancials(periodSales);
+            return {
+                revenue: fin.netRevenue,
+                orders: periodSales.length,
+                units: fin.netUnits,
+                profit: fin.grossProfit,
+                margin: fin.grossMargin
+            };
         };
 
         const todayStats = getStats(sales.filter(s => inRange(s, todayStart, todayEnd)));
@@ -321,17 +316,7 @@ const Analytics = {
     },
 
     calculateMetrics(sales, inventory) {
-        const totalRevenue = this.getSalesRevenue(sales);
-        const totalCost = sales.reduce((sum, sale) => {
-            return sum + this.getSaleItems(sale).reduce((itemSum, item) => {
-                const fallback = inventory.find(p => p.id === item.id);
-                const cost = Number(item.costPrice ?? fallback?.costPrice ?? 0);
-                return itemSum + (cost * Number(item.quantity || 0));
-            }, 0);
-        }, 0);
-
-        const totalProfit = totalRevenue - totalCost;
-        const margin = totalRevenue > 0 ? (totalProfit / totalRevenue) * 100 : 0;
+        const fin = Store.calculateFinancials(sales);
         const isAllowedCost = window.isCostPriceAllowed && window.isCostPriceAllowed();
 
         const lowStockValue = inventory
@@ -341,8 +326,8 @@ const Analytics = {
                 return sum + (Number(unit || 0) * Number(p.quantity || 0));
             }, 0);
 
-        this.setText('analytic-total-profit', UI.formatCurrency(totalProfit));
-        this.setText('analytic-margin', `${margin.toFixed(1)}%`);
+        this.setText('analytic-total-profit', UI.formatCurrency(fin.grossProfit));
+        this.setText('analytic-margin', `${fin.grossMargin.toFixed(1)}%`);
         this.setText('analytic-loss', UI.formatCurrency(lowStockValue));
     },
 

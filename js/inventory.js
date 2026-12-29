@@ -5,13 +5,13 @@ const Inventory = {
     },
 
     populateCategoryDropdowns() {
-        const categories = Store.getCategories();
+        const nodes = Store.getAllCategoryNodes();
 
         const invFilter = document.getElementById('inventory-category-filter');
         if (invFilter) {
             const current = invFilter.value || 'All';
             invFilter.innerHTML = `<option value="All">All Categories</option>` +
-                categories.map(c => `<option value="${UI.escapeHtml(c)}">${UI.escapeHtml(c)}</option>`).join('');
+                nodes.map(n => `<option value="${n.id}">${UI.escapeHtml(n.path)}</option>`).join('');
             if ([...invFilter.options].some(o => o.value === current)) {
                 invFilter.value = current;
             }
@@ -21,7 +21,9 @@ const Inventory = {
             const sel = document.getElementById(selectId);
             if (!sel) return;
             const current = sel.value;
-            sel.innerHTML = categories.map(c => `<option value="${UI.escapeHtml(c)}">${UI.escapeHtml(c)}</option>`).join('');
+            sel.innerHTML = nodes.length > 0
+                ? nodes.map(n => `<option value="${n.id}">${UI.escapeHtml(n.path)}</option>`).join('')
+                : `<option value="">No categories yet — click + New</option>`;
             if (current && [...sel.options].some(o => o.value === current)) {
                 sel.value = current;
             }
@@ -38,11 +40,9 @@ const Inventory = {
         this.populateCategoryDropdowns();
         this.populateProductSuggestions(products);
 
-        let filtered = products;
-
-        if (categoryFilter && categoryFilter !== 'All') {
-            filtered = filtered.filter(p => (p.type || '').toLowerCase() === categoryFilter.toLowerCase());
-        }
+        let filtered = (categoryFilter && categoryFilter !== 'All')
+            ? Store.getProductsInCategory(categoryFilter, true)
+            : products;
 
         if (stockFilter === 'out') {
             filtered = filtered.filter(p => Number(p.quantity || 0) <= 0);
@@ -153,43 +153,28 @@ const Inventory = {
         const bar = document.getElementById('inventory-category-pills');
         if (!bar) return;
 
-        const counts = {};
-        (products || []).forEach(p => {
-            const key = String(p.type || 'Uncategorized').trim();
-            counts[key] = (counts[key] || 0) + 1;
-        });
-
-        const dbCats = (Store.cache.categories || []).map(c => c.name).filter(Boolean);
-        const allKeys = [...new Set([...Object.keys(counts), ...dbCats])].sort((a, b) => a.localeCompare(b));
+        const nodes = Store.getAllCategoryNodes();
 
         const pills = [
             `<button type="button" class="cat-pill ${activeCategory === 'All' ? 'active' : ''}" onclick="Inventory.selectCategoryPill('All')">All (${products.length})</button>`,
-            ...allKeys.map(cat => {
-                const isActive = activeCategory.toLowerCase() === cat.toLowerCase();
-                const safeCat = UI.escapeHtml(cat).replace(/'/g, '&#39;');
-                return `<button type="button" class="cat-pill ${isActive ? 'active' : ''}" onclick="Inventory.selectCategoryPill('${safeCat}')">${UI.escapeHtml(cat)} <span class="cat-pill-count">${counts[cat] || 0}</span></button>`;
+            ...nodes.map(cat => {
+                const isActive = activeCategory === cat.id;
+                return `<button type="button" class="cat-pill ${isActive ? 'active' : ''}" onclick="Inventory.selectCategoryPill('${cat.id}')">${UI.escapeHtml(cat.path)} <span class="cat-pill-count">${cat.totalProductCount}</span></button>`;
             })
         ];
 
         if (activeCategory && activeCategory !== 'All') {
-            const safeActive = UI.escapeHtml(activeCategory).replace(/'/g, '&#39;');
-            pills.push(`<button type="button" class="btn btn-sm btn-primary" style="margin-left: auto;" onclick="window.openAddModal('mobile', '${safeActive}')"><i class="fas fa-plus"></i> Add to ${UI.escapeHtml(activeCategory)}</button>`);
+            const activeNode = nodes.find(n => n.id === activeCategory);
+            const label = activeNode ? activeNode.name : 'Category';
+            pills.push(`<button type="button" class="btn btn-sm btn-primary" style="margin-left: auto;" onclick="window.openAddModal('mobile', '${activeCategory}')"><i class="fas fa-plus"></i> Add to ${UI.escapeHtml(label)}</button>`);
         }
 
         bar.innerHTML = pills.join('');
     },
 
-    selectCategoryPill(categoryName) {
+    selectCategoryPill(categoryId) {
         const sel = document.getElementById('inventory-category-filter');
-        if (sel) {
-            if (categoryName !== 'All' && ![...sel.options].some(o => o.value === categoryName)) {
-                const opt = document.createElement('option');
-                opt.value = categoryName;
-                opt.textContent = categoryName;
-                sel.appendChild(opt);
-            }
-            sel.value = categoryName;
-        }
+        if (sel) sel.value = categoryId || 'All';
         this.render();
     },
 
@@ -300,27 +285,22 @@ const Inventory = {
         form.dataset.mode = mode;
         this.populateCategoryDropdowns();
 
+        const nodes = Store.getAllCategoryNodes();
+        const presetNode = preselectedCategory
+            ? nodes.find(n => n.id === preselectedCategory || n.name.toLowerCase() === String(preselectedCategory).toLowerCase())
+            : null;
+
         const modal = document.getElementById('add-product-modal');
         const header = modal?.querySelector('h2');
         if (header) {
-            header.textContent = preselectedCategory
-                ? `Add Item to ${preselectedCategory}`
-                : (mode === 'accessories' ? 'Add New Accessory' : 'Add New Product / Cover');
+            header.textContent = presetNode
+                ? `Add Product to ${presetNode.name}`
+                : (mode === 'accessories' ? 'Add New Accessory' : 'Add New Product');
         }
 
         const typeSelect = form.elements['type'];
-        if (typeSelect) {
-            if (preselectedCategory) {
-                if (![...typeSelect.options].some(o => o.value === preselectedCategory)) {
-                    const opt = document.createElement('option');
-                    opt.value = preselectedCategory;
-                    opt.textContent = preselectedCategory;
-                    typeSelect.appendChild(opt);
-                }
-                typeSelect.value = preselectedCategory;
-            } else if (mode === 'accessories' && [...typeSelect.options].some(o => o.value === 'Accessories')) {
-                typeSelect.value = 'Accessories';
-            }
+        if (typeSelect && presetNode && [...typeSelect.options].some(o => o.value === presetNode.id)) {
+            typeSelect.value = presetNode.id;
         }
 
         const shopSelect = document.getElementById('add-product-shop-select');
@@ -419,17 +399,13 @@ const Inventory = {
         form.elements['name'].value = item.baseName || item.name;
         if (form.elements['grade']) form.elements['grade'].value = item.grade || '';
         if (form.elements['color']) form.elements['color'].value = item.color || '';
+        if (form.elements['design']) form.elements['design'].value = item.design || '';
+        if (form.elements['model']) form.elements['model'].value = item.model || '';
         if (form.elements['modelCode']) form.elements['modelCode'].value = item.barcode || item.model_code || '';
 
         const typeSel = form.elements['type'];
-        if (typeSel) {
-            if (item.type && ![...typeSel.options].some(o => o.value === item.type)) {
-                const opt = document.createElement('option');
-                opt.value = item.type;
-                opt.textContent = item.type;
-                typeSel.appendChild(opt);
-            }
-            typeSel.value = item.type || typeSel.options[0]?.value || '';
+        if (typeSel && item.category_id && [...typeSel.options].some(o => o.value === item.category_id)) {
+            typeSel.value = item.category_id;
         }
 
         form.elements['price'].value = item.price;
@@ -461,12 +437,17 @@ const Inventory = {
             const imageFile = formData.get('image');
             const base64Image = await this.compressImage(imageFile);
 
+            const selectedCatId = String(formData.get('type') || '').trim();
+            const catNode = Store.getAllCategoryNodes().find(n => n.id === selectedCatId || n.name === selectedCatId);
             const updatedData = {
                 name: String(formData.get('name') || '').trim(),
                 baseName: String(formData.get('name') || '').trim(),
                 grade: String(formData.get('grade') || '').trim(),
                 color: String(formData.get('color') || '').trim(),
-                type: String(formData.get('type') || '').trim(),
+                design: String(formData.get('design') || '').trim(),
+                model: String(formData.get('model') || '').trim(),
+                category_id: catNode ? catNode.id : undefined,
+                type: catNode ? catNode.name : selectedCatId,
                 barcode: String(formData.get('modelCode') || '').trim(),
                 model_code: String(formData.get('modelCode') || '').trim(),
                 price: parseFloat(formData.get('price')) || 0,
@@ -539,12 +520,17 @@ const Inventory = {
             const imageFile = formData.get('image');
             const base64Image = await this.compressImage(imageFile);
 
+            const selectedCatVal = String(formData.get('type') || '').trim();
+            const catNode = Store.getAllCategoryNodes().find(n => n.id === selectedCatVal || n.name === selectedCatVal);
             const item = {
                 name: String(formData.get('name') || '').trim(),
                 baseName: String(formData.get('name') || '').trim(),
                 grade: String(formData.get('grade') || '').trim(),
                 color: String(formData.get('color') || '').trim(),
-                type: String(formData.get('type') || 'Mobile Phones').trim(),
+                design: String(formData.get('design') || '').trim(),
+                model: String(formData.get('model') || '').trim(),
+                category_id: catNode ? catNode.id : undefined,
+                type: catNode ? catNode.name : (selectedCatVal || 'Uncategorized'),
                 barcode: String(formData.get('modelCode') || '').trim(),
                 model_code: String(formData.get('modelCode') || '').trim(),
                 shop: isEmployee ? (localStorage.getItem('active_shop') || 'Wholesale Shop') : (formData.get('shop') || 'Wholesale Shop'),

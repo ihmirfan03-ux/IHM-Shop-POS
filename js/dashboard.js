@@ -35,10 +35,10 @@ const Dashboard = {
                 : `Live retail overview filtered to ${activeShop}.`;
         }
 
-        const todayStr = new Date().toDateString();
-        const todaySales = sales.filter(s => s.timestamp && new Date(s.timestamp).toDateString() === todayStr);
-        const todayRevenue = todaySales.reduce((sum, s) => sum + Number(s.netTotal || s.total || 0), 0);
-        const totalRevenue = sales.reduce((sum, s) => sum + Number(s.netTotal || s.total || 0), 0);
+        const todayStr = UI.getLocalDateString(new Date());
+        const todaySales = sales.filter(s => s.timestamp && UI.getLocalDateString(s.timestamp) === todayStr);
+        const todayFin = Store.calculateFinancials(todaySales);
+        const allFin = Store.calculateFinancials(sales);
 
         const totalProducts = products.length;
         const totalUnits = products.reduce((sum, p) => sum + (Number(p.quantity) || 0), 0);
@@ -51,27 +51,17 @@ const Dashboard = {
 
         const lowStockCount = products.filter(p => Number(p.quantity || 0) <= Number(p.lowStock || 5)).length;
 
-        const totalCostSold = sales.reduce((sum, sale) => {
-            return sum + (sale.items || []).reduce((iSum, item) => {
-                const fallback = products.find(p => p.id === item.id);
-                const cost = Number(item.costPrice ?? fallback?.costPrice ?? 0);
-                return iSum + (cost * Number(item.quantity || 0));
-            }, 0);
-        }, 0);
-        const netProfit = totalRevenue - totalCostSold;
-        const margin = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
-
-        this.setText('dash-today-sales', UI.formatCurrency(todayRevenue));
+        this.setText('dash-today-sales', UI.formatCurrency(todayFin.netRevenue));
         this.setText('dash-today-orders', `${todaySales.length} ${todaySales.length === 1 ? 'order' : 'orders'} today`);
-        this.setText('dash-total-revenue', UI.formatCurrency(totalRevenue));
-        this.setText('dash-total-orders', `${sales.length} completed ${sales.length === 1 ? 'sale' : 'sales'}`);
+        this.setText('dash-total-revenue', UI.formatCurrency(allFin.netRevenue));
+        this.setText('dash-total-orders', `${sales.length} completed ${sales.length === 1 ? 'sale' : 'sales'}${allFin.totalRefunds > 0 ? ` · Refunds: ${UI.formatCurrency(allFin.totalRefunds)}` : ''}`);
         this.setText('dash-total-products', totalProducts.toLocaleString());
         this.setText('dash-total-units', `${totalUnits.toLocaleString()} units in stock`);
         this.setText('dash-inventory-value', UI.formatCurrency(inventoryValue));
         this.setText('dash-inventory-value-note', allowedCost ? 'Stock cost / retail valuation' : 'Retail stock valuation');
         this.setText('dash-low-stock-count', lowStockCount.toLocaleString());
-        this.setText('dash-net-profit', UI.formatCurrency(netProfit));
-        this.setText('dash-profit-margin', `${margin.toFixed(1)}% overall margin`);
+        this.setText('dash-net-profit', UI.formatCurrency(allFin.netProfit));
+        this.setText('dash-profit-margin', `Gross: ${UI.formatCurrency(allFin.grossProfit)} (${allFin.grossMargin.toFixed(1)}%)${allFin.totalExpenses > 0 ? ` · Exp: ${UI.formatCurrency(allFin.totalExpenses)}` : ''}`);
     },
 
     renderShopCards() {

@@ -1984,3 +1984,171 @@ body.non-admin .admin-only {
     opacity: 0.75;
     font-variant-numeric: tabular-nums;
 }
+
+
+/* ==================== HIERARCHICAL CATEGORIES & POS BREADCRUMBS ==================== */
+.breadcrumb-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    flex-wrap: wrap;
+}
+
+.breadcrumb-btn {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    color: var(--text-secondary);
+    padding: 0.3rem 0.65rem;
+    border-radius: var(--radius-sm);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    transition: var(--transition);
+}
+
+.breadcrumb-btn:hover {
+    border-color: var(--text-main);
+    color: var(--text-main);
+}
+
+.breadcrumb-btn.active {
+    background: var(--nav-active-bg);
+    color: var(--nav-active-text);
+    border-color: var(--nav-active-bg);
+}
+
+.breadcrumb-sep {
+    color: var(--text-muted);
+    font-size: 0.65rem;
+}
+
+.categories-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 1rem;
+}
+
+.category-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    padding: 1rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    transition: var(--transition);
+}
+
+.category-card:hover {
+    border-color: var(--text-main);
+    box-shadow: var(--shadow-sm);
+}
+
+.category-card-top {
+    display: flex;
+    align-items: center;
+    gap: 0.85rem;
+}
+
+.category-card-thumb {
+    width: 52px;
+    height: 52px;
+    border-radius: var(--radius-md);
+    background: var(--bg-subtle);
+    border: 1px solid var(--border-color);
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+
+.category-card-title {
+    font-weight: 700;
+    font-size: 0.96rem;
+    color: var(--text-main);
+    line-height: 1.25;
+}
+
+.category-card-path {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+
+.category-card-desc {
+    font-size: 0.76rem;
+    color: var(--text-secondary);
+    margin-top: 3px;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.category-card-stats {
+    display: flex;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+.category-card-actions {
+    display: flex;
+    gap: 0.35rem;
+    align-items: center;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.pos-nav-strip {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.65rem;
+}
+
+.pos-subcat-bar {
+    display: flex;
+    gap: 0.45rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.85rem;
+}
+
+.pos-subcat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.4rem 0.75rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-color);
+    background: var(--bg-card);
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: var(--transition);
+}
+
+.pos-subcat-chip:hover {
+    border-color: var(--text-main);
+    background: var(--bg-card-hover);
+}
+
+.assign-product-row {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    padding: 0.55rem 0.75rem;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+}
+
+.assign-product-row:hover {
+    background: var(--bg-subtle);
+}

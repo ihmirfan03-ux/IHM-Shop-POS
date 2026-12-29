@@ -66,11 +66,7 @@ const Ledger = {
     },
 
     handleForgotKey() {
-        if (confirm('Reset local Shop PIN to "shop1234" and Admin PIN to "admin2468"?')) {
-            localStorage.setItem('zyro_shop_pin', 'shop1234');
-            localStorage.setItem('zyro_admin_pin', 'admin2468');
-            UI.showToast('Security PINs reset to defaults.', 'success');
-        }
+        UI.showToast('Contact an Administrator to reset Security PINs from Settings.', 'info');
     },
 
     resetAuth() {
@@ -95,24 +91,45 @@ const Ledger = {
         }
     },
 
-    handleAuth() {
+    async handleAuth() {
         const pwdInput = document.getElementById('ledger-password');
         const errorMsg = document.getElementById('ledger-error');
         const entered = pwdInput ? pwdInput.value.trim() : '';
+        const role = localStorage.getItem('user_role') || 'shopkeeper';
 
-        const adminPin = localStorage.getItem('zyro_admin_pin') || 'admin2468';
-        const shopPin = localStorage.getItem('zyro_shop_pin') || 'shop1234';
-        const role = localStorage.getItem('user_role') || 'admin';
+        if (!entered) {
+            if (errorMsg) {
+                errorMsg.textContent = 'Please enter your Security PIN.';
+                errorMsg.style.display = 'block';
+            }
+            return;
+        }
+
+        const enteredHash = await UI.hashSecret(entered);
+        const adminPinHash = localStorage.getItem('ihm_admin_pin_hash');
+        const shopPinHash = localStorage.getItem('ihm_shop_pin_hash');
 
         let isValid = false;
-        if (entered === adminPin || entered === 'admin@irfan') {
+        if (adminPinHash && enteredHash === adminPinHash) {
             isValid = true;
             sessionStorage.setItem('unlocked_with_admin_pin', 'true');
             document.body.classList.remove('non-admin');
-        } else if (role !== 'admin' && (entered === shopPin || entered === 'shop1234' || entered === '1234')) {
+        } else if (role !== 'admin' && shopPinHash && enteredHash === shopPinHash) {
             isValid = true;
             sessionStorage.setItem('unlocked_with_admin_pin', 'false');
             document.body.classList.add('non-admin');
+        } else if (!adminPinHash && !shopPinHash) {
+            // If no PIN has been configured yet, verify active user's real Supabase password
+            try {
+                const email = localStorage.getItem('zyro_admin_email');
+                if (email) {
+                    await window.SupabaseAuth.signIn(email, entered);
+                    isValid = true;
+                    sessionStorage.setItem('unlocked_with_admin_pin', role === 'admin' ? 'true' : 'false');
+                }
+            } catch (e) {
+                isValid = false;
+            }
         }
 
         if (isValid) {
@@ -123,9 +140,9 @@ const Ledger = {
             if (errorMsg) errorMsg.style.display = 'none';
         } else {
             if (errorMsg) {
-                errorMsg.textContent = role === 'admin'
-                    ? 'Incorrect Admin PIN.'
-                    : 'Incorrect Shop PIN. Check with administrator.';
+                errorMsg.textContent = (!adminPinHash && !shopPinHash)
+                    ? 'Verification failed. Enter your account password or configure PINs in Admin Settings.'
+                    : 'Verification failed: Incorrect Security PIN.';
                 errorMsg.style.display = 'block';
             }
             if (pwdInput) pwdInput.value = '';

@@ -1,16 +1,79 @@
 const UI = {
-    pages: ['dashboard', 'inventory', 'accessories', 'analytics', 'ledger', 'attention', 'udhaar', 'employees', 'pos', 'receipts', 'settings'],
+    pages: ['dashboard', 'categories', 'inventory', 'accessories', 'analytics', 'ledger', 'attention', 'udhaar', 'employees', 'pos', 'receipts', 'settings'],
+    adminOnlyPages: ['dashboard', 'categories', 'analytics', 'attention', 'settings'],
+    currentPage: null,
 
     init() {
         this.setupNavigation();
+        this.setupHistoryNavigation();
         this.setupModals();
         this.initTheme();
         this.setupNetworkIndicator();
     },
 
+    // Timezone-safe local YYYY-MM-DD helper (avoids UTC midnight shift bugs)
+    getLocalDateString(date = new Date()) {
+        const d = date instanceof Date ? date : new Date(date);
+        if (Number.isNaN(d.getTime())) return '';
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    },
+
+    getLocalMonthString(date = new Date()) {
+        return this.getLocalDateString(date).slice(0, 7);
+    },
+
+    // SHA-256 PIN hashing (never store or compare plaintext PINs)
+    async hashSecret(secret) {
+        const clean = String(secret || '').trim();
+        const data = new TextEncoder().encode(`ihm_pos_v4_salt::${clean}`);
+        if (window.crypto && window.crypto.subtle) {
+            const buf = await window.crypto.subtle.digest('SHA-256', data);
+            return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+        // Fallback deterministic hash for non-secure contexts
+        let h = 2166136261;
+        for (let i = 0; i < data.length; i++) {
+            h ^= data[i];
+            h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0).toString(16).padStart(8, '0');
+    },
+
+    validateStrongPassword(pwd) {
+        const s = String(pwd || '');
+        if (s.length < 8) return 'Password must be at least 8 characters long.';
+        if (!/[A-Za-z]/.test(s) || !/[0-9]/.test(s)) {
+            return 'Password must contain both letters and numbers.';
+        }
+        const weakList = ['password', 'password123', 'admin123', '12345678', 'qwerty123', 'ihm12345'];
+        if (weakList.includes(s.toLowerCase())) {
+            return 'Password is too common. Choose a stronger password.';
+        }
+        return null;
+    },
+
+    validateStrongPin(pin) {
+        const s = String(pin || '').trim();
+        if (s.length < 6) return 'Security PIN must be at least 6 characters long.';
+        if (/^(.)\1+$/.test(s)) return 'PIN cannot be all identical characters.';
+        const weakPins = ['123456', '654321', '000000', '111111', '123123', 'admin1', 'shop12', '12345678'];
+        if (weakPins.includes(s.toLowerCase())) {
+            return 'PIN is too weak. Avoid simple sequences like 123456.';
+        }
+        return null;
+    },
+
+    isPageAllowedForRole(pageId, role = null) {
+        const activeRole = role || localStorage.getItem('user_role') || 'shopkeeper';
+        if (activeRole === 'admin') return true;
+        return !this.adminOnlyPages.includes(pageId);
+    },
+
     initTheme() {
         const toggleBtn = document.getElementById('theme-toggle');
-        // Strict white background / black text is the default 2026 theme
         const savedTheme = localStorage.getItem('ihm_theme_v2') || 'light';
 
         const applyTheme = (mode) => {
@@ -18,9 +81,7 @@ const UI = {
             document.body.classList.toggle('dark-theme', isDark);
             if (toggleBtn) {
                 const icon = toggleBtn.querySelector('i');
-                if (icon) {
-                    icon.className = isDark ? 'fas fa-sun' : 'fas fa-moon';
-                }
+                if (icon) icon.className = isDark ? 'fas fa-sun' : 'fas fa-moon';
             }
         };
 
@@ -40,21 +101,14 @@ const UI = {
             const isOnline = navigator.onLine;
             const label = isOnline ? 'Supabase Live' : 'Offline';
 
-            const topIndicator = document.getElementById('sync-status');
-            if (topIndicator) {
-                const icon = topIndicator.querySelector('i');
-                const text = topIndicator.querySelector('span');
+            ['sync-status', 'sync-indicator'].forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                const icon = el.querySelector('i');
+                const text = el.querySelector('span');
                 if (icon) icon.style.opacity = isOnline ? '1' : '0.35';
                 if (text) text.textContent = label;
-            }
-
-            const sideIndicator = document.getElementById('sync-indicator');
-            if (sideIndicator) {
-                const icon = sideIndicator.querySelector('i');
-                const text = sideIndicator.querySelector('span');
-                if (icon) icon.style.opacity = isOnline ? '1' : '0.35';
-                if (text) text.textContent = label;
-            }
+            });
         };
 
         window.addEventListener('online', updateStatus);
@@ -66,24 +120,61 @@ const UI = {
         document.querySelectorAll('.nav-item').forEach(item => {
             item.addEventListener('click', () => {
                 const page = item.dataset.page;
-                if (page) this.showPage(page);
+                if (page) this.showPage(page, true);
             });
         });
     },
 
-    showPage(pageId) {
+    setupHistoryNavigation() {
+        const syncFromHash = () => {
+            const raw = String(window.location.hash || '').replace(/^#/, '').trim();
+            if (raw && this.pages.includes(raw) && raw !== this.currentPage) {
+                this.showPage(raw, false);
+            }
+        };
+        window.addEventListener('hashchange', syncFromHash);
+        window.addEventListener('popstate', syncFromHash);
+    },
+
+    showPage(pageId, updateHistory = true) {
+        let targetPage = this.pages.includes(pageId) ? pageId : 'pos';
+        const role = localStorage.getItem('user_role') || 'shopkeeper';
+
+        if (!this.isPageAllowedForRole(targetPage, role)) {
+            this.showToast('Access restricted: Admin permissions required.', 'error');
+            targetPage = 'pos';
+        }
+
         document.querySelectorAll('.page-content').forEach(p => {
             p.style.display = 'none';
         });
 
-        const activePage = document.getElementById(pageId + '-page');
-        if (activePage) {
-            activePage.style.display = 'block';
-            document.querySelectorAll('.nav-item').forEach(nav => {
-                nav.classList.toggle('active', nav.dataset.page === pageId);
-            });
-            window.dispatchEvent(new CustomEvent('pageShow', { detail: { page: pageId } }));
+        const activePage = document.getElementById(targetPage + '-page');
+        if (!activePage) return;
+
+        activePage.style.display = 'block';
+        this.currentPage = targetPage;
+
+        // Keep sidebar active highlight strictly synchronized
+        document.querySelectorAll('.nav-item').forEach(nav => {
+            nav.classList.toggle('active', nav.dataset.page === targetPage);
+        });
+
+        // Close mobile navigation drawer consistently
+        if (window.innerWidth <= 768) {
+            document.querySelector('aside')?.classList.remove('mobile-active');
+            document.getElementById('mobile-backdrop')?.classList.remove('active');
         }
+
+        if (updateHistory && window.location.hash !== `#${targetPage}`) {
+            try {
+                window.history.pushState({ page: targetPage }, '', `#${targetPage}`);
+            } catch (e) {
+                window.location.hash = targetPage;
+            }
+        }
+
+        window.dispatchEvent(new CustomEvent('pageShow', { detail: { page: targetPage } }));
     },
 
     setupModals() {
@@ -120,14 +211,22 @@ const UI = {
     formatCurrency(amount) {
         const num = Number(amount);
         const safe = Number.isFinite(num) ? num : 0;
-        return 'Rs. ' + new Intl.NumberFormat('en-PK', {
+        const sign = safe < 0 ? '-' : '';
+        return sign + 'Rs. ' + new Intl.NumberFormat('en-PK', {
             maximumFractionDigits: 0
-        }).format(Math.round(safe));
+        }).format(Math.round(Math.abs(safe)));
     },
 
     getColorBadge(colorName) {
         if (!colorName) return '';
         return `<span class="badge">${this.escapeHtml(colorName)}</span>`;
+    },
+
+    safeImageHtml(src, alt = '', style = '', fallbackIcon = 'fa-mobile-screen-button') {
+        if (!src) {
+            return `<div class="img-fallback" style="${style}"><i class="fas ${fallbackIcon}" style="color: var(--text-muted); opacity: 0.45;"></i></div>`;
+        }
+        return `<img src="${this.escapeHtml(src)}" alt="${this.escapeHtml(alt)}" style="${style}" onerror="this.style.display='none';">`;
     },
 
     showToast(message, type = 'success') {

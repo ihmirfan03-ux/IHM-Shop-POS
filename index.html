@@ -8,7 +8,7 @@
 
     <!-- Fonts & Icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="css/style.css?v=21">
+    <link rel="stylesheet" href="css/style.css?v=22">
 
     <!-- External Libraries -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
@@ -86,6 +86,10 @@
                 </div>
 
                 <div class="nav-section-label">Catalog &amp; Finance</div>
+                <div class="nav-item" data-page="categories" id="nav-categories">
+                    <i class="fas fa-sitemap"></i>
+                    <span>Categories</span>
+                </div>
                 <div class="nav-item" data-page="inventory" id="nav-inventory">
                     <i class="fas fa-mobile-screen-button"></i>
                     <span>Products &amp; Stock</span>
@@ -413,6 +417,83 @@
                                 <div class="empty-state">Checking stock levels...</div>
                             </div>
                         </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ==================== CATEGORIES MANAGEMENT PAGE ==================== -->
+            <div id="categories-page" class="page-content" style="display: none;">
+                <header class="page-header">
+                    <div>
+                        <div class="page-eyebrow">IHM Shop &middot; Catalog Hierarchy</div>
+                        <h1>Categories &amp; Subcategories</h1>
+                        <p class="page-subtitle">Organize unlimited nested categories, add images &amp; descriptions, and assign products independently.</p>
+                    </div>
+                    <div class="header-actions">
+                        <button type="button" class="btn btn-secondary" id="cat-assign-prods-btn" style="display: none;" onclick="Categories.openAssignProductsModal()">
+                            <i class="fas fa-link"></i> Assign Existing Products
+                        </button>
+                        <button type="button" class="btn btn-secondary" id="cat-add-prod-here-btn" style="display: none;" onclick="Categories.openAddProductInCurrentCategory()">
+                            <i class="fas fa-box-open"></i> Add Product Here
+                        </button>
+                        <button type="button" class="btn btn-primary" id="cat-add-sub-btn" onclick="Categories.openEditorModal(null)">
+                            <i class="fas fa-folder-plus"></i> New Category
+                        </button>
+                    </div>
+                </header>
+
+                <div class="kpi-grid" style="margin-bottom: 1.25rem; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+                    <div class="kpi-card">
+                        <div class="kpi-header">
+                            <span class="kpi-label">Total Categories</span>
+                            <div class="kpi-icon"><i class="fas fa-sitemap"></i></div>
+                        </div>
+                        <div class="stat-value" id="cat-kpi-total">0</div>
+                        <div class="kpi-meta" id="cat-kpi-sub">0 top-level · 0 subcategories</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="kpi-header">
+                            <span class="kpi-label">Catalog Products</span>
+                            <div class="kpi-icon"><i class="fas fa-boxes-stacked"></i></div>
+                        </div>
+                        <div class="stat-value" id="cat-kpi-products">0</div>
+                        <div class="kpi-meta" id="cat-kpi-stock">0 total units</div>
+                    </div>
+                </div>
+
+                <div class="toolbar" style="margin-bottom: 0.85rem;">
+                    <div id="categories-breadcrumb" class="breadcrumb-bar"></div>
+                    <div class="search-box" style="max-width: 300px;">
+                        <i class="fas fa-search"></i>
+                        <input type="text" id="categories-search-input" placeholder="Search categories or paths...">
+                    </div>
+                </div>
+
+                <div style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 0.65rem;" id="categories-current-heading">Top-Level Categories</div>
+                <div id="categories-card-grid" class="categories-grid"></div>
+
+                <div id="categories-products-section" class="glass-card" style="display: none; margin-top: 1.5rem;">
+                    <div class="section-header">
+                        <div>
+                            <h3 id="categories-products-title">Products in Category</h3>
+                            <p>All variants (colors, quality classes, designs, models) and stock under this category</p>
+                        </div>
+                    </div>
+                    <div class="table-container">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Product &amp; Variant</th>
+                                    <th>Category</th>
+                                    <th>IMEI / SKU</th>
+                                    <th>Stock</th>
+                                    <th style="text-align: right;">Sale Price</th>
+                                    <th style="text-align: right;">Cost Price</th>
+                                    <th style="text-align: right;">Actions</th>
+                                </tr>
+                            </thead>
+                            <tbody id="categories-products-tbody"></tbody>
+                        </table>
                     </div>
                 </div>
             </div>
@@ -881,6 +962,18 @@
 
                 <div class="pos-layout">
                     <div class="pos-catalog-wrap">
+                        <div class="pos-nav-strip">
+                            <div id="pos-category-breadcrumb" class="breadcrumb-bar"></div>
+                            <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+                                <select id="pos-color-filter" class="filter-select" style="display: none; padding: 0.35rem 0.6rem; font-size: 0.78rem;" aria-label="Filter by Color">
+                                    <option value="All">All Colors</option>
+                                </select>
+                                <select id="pos-grade-filter" class="filter-select" style="display: none; padding: 0.35rem 0.6rem; font-size: 0.78rem;" aria-label="Filter by Quality">
+                                    <option value="All">All Quality / Class</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div id="pos-subcategory-bar" class="pos-subcat-bar" style="display: none;"></div>
                         <div class="product-grid" id="pos-product-grid">
                             <!-- Dynamic Product Cards -->
                         </div>
@@ -1325,10 +1418,7 @@
                             <button type="button" class="btn btn-ghost" style="padding: 0.1rem 0.35rem; font-size: 0.7rem; height: auto;" onclick="Inventory.quickCreateCategoryFromModal('add-category-type')">+ New</button>
                         </div>
                         <select name="type" id="add-category-type" required style="margin-top: 0.35rem;">
-                            <option>iPhone 18 Pro Max</option>
-                            <option>Mobile Phones</option>
-                            <option>Covers &amp; Cases</option>
-                            <option>Accessories</option>
+                            <option value="">Select category...</option>
                         </select>
                     </div>
                 </div>
@@ -1336,29 +1426,39 @@
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem;">
                     <div class="form-group">
                         <label for="add-product-grade">Class / Quality (Optional)</label>
-                        <input type="text" name="grade" id="add-product-grade" list="cover-grade-presets" placeholder="e.g. A-Class, B-Class, Original">
+                        <input type="text" name="grade" id="add-product-grade" list="cover-grade-presets" placeholder="e.g. A Class, B Class, Premium">
                         <datalist id="cover-grade-presets">
-                            <option value="A-Class"></option>
-                            <option value="B-Class"></option>
-                            <option value="A+ Original"></option>
+                            <option value="A Class"></option>
+                            <option value="B Class"></option>
+                            <option value="Premium"></option>
                             <option value="Original"></option>
-                            <option value="Copy"></option>
                             <option value="Standard"></option>
                         </datalist>
                     </div>
                     <div class="form-group">
-                        <label for="add-product-color">Color / Finish (Optional)</label>
-                        <input type="text" name="color" id="add-product-color" list="cover-color-presets" placeholder="e.g. Black, Clear, Navy Blue">
+                        <label for="add-product-color">Color (Optional)</label>
+                        <input type="text" name="color" id="add-product-color" list="cover-color-presets" placeholder="e.g. Red, Blue, Black, Transparent">
                         <datalist id="cover-color-presets">
                             <option value="Black"></option>
-                            <option value="Matte Black"></option>
-                            <option value="Transparent / Clear"></option>
-                            <option value="Navy Blue"></option>
                             <option value="Red"></option>
+                            <option value="Blue"></option>
+                            <option value="Transparent"></option>
+                            <option value="Matte Black"></option>
                             <option value="Green"></option>
                             <option value="White"></option>
                             <option value="Gold"></option>
                         </datalist>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem;">
+                    <div class="form-group">
+                        <label for="add-product-design">Design / Style (Optional)</label>
+                        <input type="text" name="design" id="add-product-design" placeholder="e.g. Magnetic, Silicone, Matte, Leather">
+                    </div>
+                    <div class="form-group">
+                        <label for="add-product-model">Device Model (Optional)</label>
+                        <input type="text" name="model" id="add-product-model" placeholder="e.g. iPhone 18 Pro Max, S25 Ultra">
                     </div>
                 </div>
 
@@ -1445,11 +1545,22 @@
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem;">
                     <div class="form-group">
                         <label>Class / Quality (Optional)</label>
-                        <input type="text" name="grade" list="cover-grade-presets" placeholder="e.g. A-Class, B-Class, Original">
+                        <input type="text" name="grade" list="cover-grade-presets" placeholder="e.g. A Class, B Class, Premium">
                     </div>
                     <div class="form-group">
-                        <label>Color / Finish (Optional)</label>
-                        <input type="text" name="color" list="cover-color-presets" placeholder="e.g. Black, Clear, Matte">
+                        <label>Color (Optional)</label>
+                        <input type="text" name="color" list="cover-color-presets" placeholder="e.g. Red, Blue, Black, Transparent">
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem;">
+                    <div class="form-group">
+                        <label>Design / Style (Optional)</label>
+                        <input type="text" name="design" placeholder="e.g. Magnetic, Silicone, Matte">
+                    </div>
+                    <div class="form-group">
+                        <label>Device Model (Optional)</label>
+                        <input type="text" name="model" placeholder="e.g. iPhone 18 Pro Max">
                     </div>
                 </div>
 
@@ -2018,24 +2129,89 @@
         </div>
     </div>
 
+    <!-- Category Create / Edit Modal (Unlimited Nesting + Image + Description) -->
+    <div class="modal-overlay" id="category-editor-modal">
+        <div class="modal-content" style="max-width: 480px;">
+            <div class="modal-header">
+                <h2 id="category-editor-title">Create Category</h2>
+                <button type="button" class="btn-icon" onclick="UI.hideModal('category-editor-modal')" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <form id="category-editor-form">
+                <input type="hidden" name="id">
+                <div class="form-group">
+                    <label>Category Name</label>
+                    <input type="text" name="name" required placeholder="e.g. iPhone Accessories, iPhone 18 Pro Max, Covers">
+                </div>
+                <div class="form-group">
+                    <label>Parent Category (Optional — leave empty for top-level)</label>
+                    <select name="parentId" id="cat-editor-parent">
+                        <option value="">— Top-Level Category (No Parent) —</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Description (Optional)</label>
+                    <input type="text" name="description" placeholder="Short description of products in this category">
+                </div>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.85rem;">
+                    <div class="form-group">
+                        <label>Category Type</label>
+                        <select name="isAccessory">
+                            <option value="false">Mobile / General</option>
+                            <option value="true">Accessory / Covers</option>
+                        </select>
+                    </div>
+                    <div class="form-group">
+                        <label>Category Image (Optional)</label>
+                        <input type="file" name="image" accept="image/*">
+                    </div>
+                </div>
+                <div style="display: flex; gap: 0.75rem; margin-top: 1.25rem;">
+                    <button type="button" class="btn btn-secondary" onclick="UI.hideModal('category-editor-modal')" style="flex: 1;">Cancel</button>
+                    <button type="submit" class="btn btn-primary" style="flex: 2;">Save Category</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- Assign Existing Products to Category Modal -->
+    <div class="modal-overlay" id="assign-products-modal">
+        <div class="modal-content" style="max-width: 520px;">
+            <div class="modal-header">
+                <h2>Assign Products to Category</h2>
+                <button type="button" class="btn-icon" onclick="UI.hideModal('assign-products-modal')" aria-label="Close"><i class="fas fa-times"></i></button>
+            </div>
+            <p style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.85rem;">
+                Target Category: <strong id="assign-products-target-name" style="color: var(--text-main);"></strong>
+            </p>
+            <form id="assign-products-form">
+                <div id="assign-products-checklist" style="max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 0.4rem; margin-bottom: 1rem;"></div>
+                <div style="display: flex; gap: 0.75rem;">
+                    <button type="button" class="btn btn-secondary" onclick="UI.hideModal('assign-products-modal')" style="flex: 1;">Cancel</button>
+                    <button type="submit" class="btn btn-primary" style="flex: 2;">Assign Selected</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- Scripts -->
     <script src="js/jsbarcode.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="js/supabase-client.js"></script>
-    <script src="js/store.js?v=21"></script>
-    <script src="js/ui.js?v=21"></script>
-    <script src="js/dashboard.js?v=21"></script>
-    <script src="js/analytics.js?v=21"></script>
-    <script src="js/ledger.js?v=21"></script>
-    <script src="js/inventory.js?v=21"></script>
-    <script src="js/accessories.js?v=21"></script>
-    <script src="js/pos.js?v=21"></script>
-    <script src="js/credit.js?v=21"></script>
-    <script src="js/employees.js?v=21"></script>
-    <script src="js/receipts.js?v=21"></script>
-    <script src="js/backup.js?v=21"></script>
-    <script src="js/attention.js?v=21"></script>
-    <script src="js/app.js?v=21"></script>
+    <script src="js/store.js?v=22"></script>
+    <script src="js/ui.js?v=22"></script>
+    <script src="js/dashboard.js?v=22"></script>
+    <script src="js/categories.js?v=22"></script>
+    <script src="js/analytics.js?v=22"></script>
+    <script src="js/ledger.js?v=22"></script>
+    <script src="js/inventory.js?v=22"></script>
+    <script src="js/accessories.js?v=22"></script>
+    <script src="js/pos.js?v=22"></script>
+    <script src="js/credit.js?v=22"></script>
+    <script src="js/employees.js?v=22"></script>
+    <script src="js/receipts.js?v=22"></script>
+    <script src="js/backup.js?v=22"></script>
+    <script src="js/attention.js?v=22"></script>
+    <script src="js/app.js?v=22"></script>
 
     <script>
         window.setLoginRole = function(role) {

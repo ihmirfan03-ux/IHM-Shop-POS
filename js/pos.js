@@ -4,6 +4,9 @@ const POS = {
     customSellingPrice: 0,
     paymentMethod: 'cash',
     isProcessingSale: false,
+    activeCategoryId: null,
+    activeColorFilter: 'All',
+    activeGradeFilter: 'All',
 
     init() {
         try {
@@ -22,13 +25,100 @@ const POS = {
     populateCategoryFilter() {
         const select = document.getElementById('pos-category-filter');
         if (!select) return;
-        const current = select.value || 'All';
-        const categories = Store.getCategories();
+        const current = this.activeCategoryId || 'All';
+        const nodes = Store.getAllCategoryNodes();
         select.innerHTML = `<option value="All">All Categories</option>` +
-            categories.map(c => `<option value="${UI.escapeHtml(c)}">${UI.escapeHtml(c)}</option>`).join('');
+            nodes.map(n => `<option value="${n.id}">${UI.escapeHtml(n.path)} (${n.totalProductCount})</option>`).join('');
         if ([...select.options].some(o => o.value === current)) {
             select.value = current;
         }
+    },
+
+    navigateCategory(categoryId = null) {
+        this.activeCategoryId = (categoryId && categoryId !== 'All') ? categoryId : null;
+        this.activeColorFilter = 'All';
+        this.activeGradeFilter = 'All';
+        const sel = document.getElementById('pos-category-filter');
+        if (sel) sel.value = this.activeCategoryId || 'All';
+        const colorSel = document.getElementById('pos-color-filter');
+        if (colorSel) colorSel.value = 'All';
+        const gradeSel = document.getElementById('pos-grade-filter');
+        if (gradeSel) gradeSel.value = 'All';
+        this.renderProducts(document.getElementById('pos-search')?.value || '');
+    },
+
+    renderCategoryNav() {
+        const bc = document.getElementById('pos-category-breadcrumb');
+        const subBar = document.getElementById('pos-subcategory-bar');
+
+        if (bc) {
+            const trail = this.activeCategoryId ? Store.getCategoryBreadcrumb(this.activeCategoryId) : [];
+            const parts = [
+                `<button type="button" class="breadcrumb-btn ${!this.activeCategoryId ? 'active' : ''}" onclick="POS.navigateCategory(null)"><i class="fas fa-th-large"></i> All</button>`
+            ];
+            trail.forEach((node, idx) => {
+                const isLast = idx === trail.length - 1;
+                parts.push(`<span class="breadcrumb-sep"><i class="fas fa-chevron-right"></i></span>`);
+                parts.push(`<button type="button" class="breadcrumb-btn ${isLast ? 'active' : ''}" onclick="POS.navigateCategory('${node.id}')">${UI.escapeHtml(node.name)}</button>`);
+            });
+            bc.innerHTML = parts.join('');
+        }
+
+        if (subBar) {
+            const children = Store.getChildCategories(this.activeCategoryId);
+            if (children.length === 0) {
+                subBar.style.display = 'none';
+                subBar.innerHTML = '';
+            } else {
+                subBar.style.display = 'flex';
+                subBar.innerHTML = children.map(c => {
+                    const thumb = c.image_url
+                        ? `<img src="${UI.escapeHtml(c.image_url)}" alt="" style="width: 22px; height: 22px; border-radius: 4px; object-fit: cover;" onerror="this.style.display='none';">`
+                        : `<i class="fas fa-folder" style="font-size: 0.78rem; opacity: 0.7;"></i>`;
+                    return `
+                        <button type="button" class="pos-subcat-chip" onclick="POS.navigateCategory('${c.id}')">
+                            ${thumb}
+                            <span>${UI.escapeHtml(c.name)}</span>
+                            <span class="cat-pill-count">${c.totalProductCount}</span>
+                        </button>
+                    `;
+                }).join('');
+            }
+        }
+    },
+
+    populateVariantFilters(categoryProducts) {
+        const colorSel = document.getElementById('pos-color-filter');
+        const gradeSel = document.getElementById('pos-grade-filter');
+
+        if (colorSel) {
+            const colors = [...new Set(categoryProducts.map(p => p.color).filter(Boolean))].sort();
+            colorSel.style.display = colors.length > 0 ? 'inline-block' : 'none';
+            colorSel.innerHTML = `<option value="All">All Colors</option>` +
+                colors.map(c => `<option value="${UI.escapeHtml(c)}">${UI.escapeHtml(c)}</option>`).join('');
+            if ([...colorSel.options].some(o => o.value === this.activeColorFilter)) {
+                colorSel.value = this.activeColorFilter;
+            }
+        }
+
+        if (gradeSel) {
+            const grades = [...new Set(categoryProducts.map(p => p.grade).filter(Boolean))].sort();
+            gradeSel.style.display = grades.length > 0 ? 'inline-block' : 'none';
+            gradeSel.innerHTML = `<option value="All">All Quality / Class</option>` +
+                grades.map(g => `<option value="${UI.escapeHtml(g)}">${UI.escapeHtml(g)}</option>`).join('');
+            if ([...gradeSel.options].some(o => o.value === this.activeGradeFilter)) {
+                gradeSel.value = this.activeGradeFilter;
+            }
+        }
+    },
+
+    addToCartWithQty(productId) {
+        const qtyInput = document.getElementById(`pos-qty-${productId}`);
+        const qtyToAdd = Math.max(1, parseInt(qtyInput?.value, 10) || 1);
+        for (let i = 0; i < qtyToAdd; i++) {
+            this.addToCart(productId);
+        }
+        if (qtyInput) qtyInput.value = 1;
     },
 
     populateCustomerDropdown() {
@@ -65,9 +155,24 @@ const POS = {
 
         const categoryFilter = document.getElementById('pos-category-filter');
         if (categoryFilter) {
-            categoryFilter.addEventListener('change', () => {
-                const searchVal = document.getElementById('pos-search')?.value || '';
-                this.renderProducts(searchVal);
+            categoryFilter.addEventListener('change', (e) => {
+                this.navigateCategory(e.target.value);
+            });
+        }
+
+        const colorFilter = document.getElementById('pos-color-filter');
+        if (colorFilter) {
+            colorFilter.addEventListener('change', (e) => {
+                this.activeColorFilter = e.target.value || 'All';
+                this.renderProducts(document.getElementById('pos-search')?.value || '');
+            });
+        }
+
+        const gradeFilter = document.getElementById('pos-grade-filter');
+        if (gradeFilter) {
+            gradeFilter.addEventListener('change', (e) => {
+                this.activeGradeFilter = e.target.value || 'All';
+                this.renderProducts(document.getElementById('pos-search')?.value || '');
             });
         }
 
@@ -205,12 +310,22 @@ const POS = {
         if (!grid) return;
 
         try {
-            const products = Store.getFilteredAllProducts();
-            const category = document.getElementById('pos-category-filter')?.value || 'All';
+            this.renderCategoryNav();
 
-            let filtered = products;
-            if (category !== 'All') {
-                filtered = filtered.filter(p => String(p.type || '').toLowerCase() === category.toLowerCase());
+            const categoryProducts = this.activeCategoryId
+                ? Store.getProductsInCategory(this.activeCategoryId, true)
+                : Store.getFilteredAllProducts();
+
+            this.populateVariantFilters(categoryProducts);
+
+            let filtered = categoryProducts;
+
+            if (this.activeColorFilter && this.activeColorFilter !== 'All') {
+                filtered = filtered.filter(p => String(p.color || '').toLowerCase() === this.activeColorFilter.toLowerCase());
+            }
+
+            if (this.activeGradeFilter && this.activeGradeFilter !== 'All') {
+                filtered = filtered.filter(p => String(p.grade || '').toLowerCase() === this.activeGradeFilter.toLowerCase());
             }
 
             if (filter && filter.trim()) {
@@ -221,14 +336,17 @@ const POS = {
                     const type = String(p.type || '').toLowerCase();
                     const grade = String(p.grade || '').toLowerCase();
                     const color = String(p.color || '').toLowerCase();
+                    const design = String(p.design || '').toLowerCase();
+                    const model = String(p.model || '').toLowerCase();
                     const code = String(p.barcode || p.model_code || '').toLowerCase();
                     return name.includes(searchStr) || base.includes(searchStr) || type.includes(searchStr) ||
-                        grade.includes(searchStr) || color.includes(searchStr) || code.includes(searchStr);
+                        grade.includes(searchStr) || color.includes(searchStr) || design.includes(searchStr) ||
+                        model.includes(searchStr) || code.includes(searchStr);
                 });
             }
 
             if (filtered.length === 0) {
-                grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">No products found matching your search.</div>`;
+                grid.innerHTML = `<div class="empty-state" style="grid-column: 1 / -1;">No products found in this category or filter.</div>`;
                 return;
             }
 
@@ -240,14 +358,16 @@ const POS = {
                 const titleText = product.baseName || product.name;
                 const variantTags = [
                     product.grade ? `<span class="badge badge-solid" style="font-size: 0.62rem; padding: 0.08rem 0.35rem;">${UI.escapeHtml(product.grade)}</span>` : '',
-                    product.color ? `<span class="badge" style="font-size: 0.62rem; padding: 0.08rem 0.35rem;">${UI.escapeHtml(product.color)}</span>` : ''
+                    product.color ? `<span class="badge" style="font-size: 0.62rem; padding: 0.08rem 0.35rem;">${UI.escapeHtml(product.color)}</span>` : '',
+                    product.design ? `<span class="badge" style="font-size: 0.62rem; padding: 0.08rem 0.35rem;">${UI.escapeHtml(product.design)}</span>` : '',
+                    product.model ? `<span class="badge" style="font-size: 0.62rem; padding: 0.08rem 0.35rem;">${UI.escapeHtml(product.model)}</span>` : ''
                 ].filter(Boolean).join(' ');
 
                 return `
                     <div class="product-card ${isOut ? 'out-of-stock' : ''}" data-product-id="${product.id}">
                         <div class="product-card-img">
                             ${product.image
-                                ? `<img src="${product.image}" alt="${UI.escapeHtml(titleText)}">`
+                                ? `<img src="${UI.escapeHtml(product.image)}" alt="${UI.escapeHtml(titleText)}" onerror="this.style.display='none';">`
                                 : `<i class="fas fa-mobile-screen-button" style="font-size: 2rem; color: var(--text-muted); opacity: 0.4;"></i>`
                             }
                             ${cartQty > 0 ? `<div class="cart-qty-pill">${cartQty}</div>` : ''}
@@ -265,9 +385,12 @@ const POS = {
                             <div class="product-card-price-row">
                                 <span class="product-card-price">${UI.formatCurrency(product.price)}</span>
                             </div>
-                            <button type="button" class="btn btn-primary btn-sm" style="width: 100%;" ${isOut ? 'disabled' : ''} onclick="POS.addToCart('${product.id}')">
-                                <i class="fas fa-plus"></i> ${isOut ? 'Out of Stock' : 'Add to Cart'}
-                            </button>
+                            <div style="display: flex; gap: 0.35rem; align-items: center;">
+                                <input type="number" id="pos-qty-${product.id}" value="1" min="1" max="${Math.max(1, stock)}" ${isOut ? 'disabled' : ''} style="width: 48px; padding: 0.28rem 0.35rem; text-align: center; font-size: 0.78rem;" aria-label="Quantity">
+                                <button type="button" class="btn btn-primary btn-sm" style="flex: 1;" ${isOut ? 'disabled' : ''} onclick="POS.addToCartWithQty('${product.id}')">
+                                    <i class="fas fa-plus"></i> ${isOut ? 'Out' : 'Add'}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 `;

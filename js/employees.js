@@ -2,8 +2,8 @@ const Employees = {
     STORAGE_KEY: 'ihm_hr_data_v1',
     useCloud: false,
     activeTab: 'directory',
-    selectedDate: new Date().toISOString().split('T')[0],
-    selectedMonth: new Date().toISOString().slice(0, 7),
+    selectedDate: new Date().toLocaleDateString('en-CA'),
+    selectedMonth: new Date().toLocaleDateString('en-CA').slice(0, 7),
     activeSlipData: null,
 
     cache: {
@@ -204,7 +204,7 @@ const Employees = {
 
     renderKPIs() {
         const activeEmps = this.getFilteredEmployees(false);
-        const todayStr = new Date().toISOString().split('T')[0];
+        const todayStr = UI.getLocalDateString(new Date());
         const activeIds = new Set(activeEmps.map(e => e.id));
 
         const todayRecords = (this.cache.attendance || []).filter(a => a.attendance_date === todayStr && activeIds.has(a.employee_id));

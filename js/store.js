@@ -5,12 +5,33 @@ const Store = {
         sales: [],
         allSales: [],
         returns: [],
+        expenses: [],
         shops: [],
         categories: [],
         profiles: []
     },
     isLoaded: false,
     hasProductVariantColumns: false,
+    hasCategoryHierarchyColumns: false,
+    CAT_META_KEY: 'ihm_cat_hierarchy_meta_v1',
+    PROD_META_KEY: 'ihm_prod_variant_meta_v1',
+
+    _loadMetaMap(key) {
+        try {
+            const raw = localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : {};
+        } catch (e) {
+            return {};
+        }
+    },
+
+    _saveMetaMap(key, map) {
+        try {
+            localStorage.setItem(key, JSON.stringify(map));
+        } catch (e) {
+            // Ignore storage quota errors
+        }
+    },
 
     ACCESSORY_KEYWORDS: [
         'accessor', 'cover', 'case', 'charger', 'adapter', 'cable',
@@ -75,13 +96,17 @@ const Store = {
         }
         const categoryName = p.category ? p.category.name : 'Uncategorized';
         const isAcc = this.isAccessoryCategory(categoryName, Boolean(p.category && p.category.is_accessory));
-        const meta = this.parseProductMeta(p.name, p.variant_grade, p.variant_color);
+        const prodMetaMap = this._loadMetaMap(this.PROD_META_KEY);
+        const localMeta = prodMetaMap[p.id] || {};
+        const meta = this.parseProductMeta(p.name, p.variant_grade || localMeta.grade, p.variant_color || localMeta.color);
         return {
             id: p.id,
             name: meta.displayName,
             baseName: meta.baseName,
             grade: meta.grade,
             color: meta.color || p.color || '',
+            design: String(p.variant_design || localMeta.design || '').trim(),
+            model: String(p.variant_model || localMeta.model || '').trim(),
             size: '',
             type: categoryName,
             isAccessory: isAcc,
@@ -154,9 +179,98 @@ const Store = {
 
         const mappedSales = (sales || []).map(s => this._mapSale(s));
         this.cache.allSales = mappedSales;
-        this.cache.sales = mappedSales.filter(s => s.status !== 'voided');
+        this.cache.sales = mappedSales.filter(s => s.status !== 'voided' && s.status !== 'returned');
 
         this.updateDiagnostics();
+    },
+
+    // Authoritative Gross & Net Profit calculation accounting for discounts, returns, historical cost snapshots, and expenses
+    calculateFinancials(salesList = []) {
+        const allProductsIncludingDeleted = [...(this.cache.inventory || []), ...(this.cache.accessories || [])];
+        const productById = new Map(allProductsIncludingDeleted.map(p => [p.id, p]));
+        const returnsList = this.cache.returns || [];
+
+        const saleIds = new Set((salesList || []).map(s => s.id));
+        const relevantReturns = returnsList.filter(r => saleIds.has(r.sale_id));
+
+        const returnedQtyBySaleItem = {};
+        let totalRefunds = 0;
+        relevantReturns.forEach(r => {
+            totalRefunds += Number(r.refund_amount || 0);
+            if (r.sale_item_id) {
+                returnedQtyBySaleItem[r.sale_item_id] = (returnedQtyBySaleItem[r.sale_item_id] || 0) + Number(r.quantity || 0);
+            }
+        });
+
+        let grossSales = 0;
+        let totalDiscounts = 0;
+        let rawNetSales = 0;
+        let totalCost = 0;
+        let netUnits = 0;
+
+        (salesList || []).forEach(sale => {
+            if (!sale || sale.status === 'voided' || sale.status === 'returned') return;
+            const sub = Number(sale.subtotal || sale.total || 0);
+            const disc = Number(sale.discount || 0);
+            const net = Number(sale.netTotal !== undefined ? sale.netTotal : (sale.total || Math.max(0, sub - disc)));
+
+            grossSales += sub;
+            totalDiscounts += disc;
+            rawNetSales += net;
+
+            (sale.items || []).forEach(item => {
+                const soldQty = Number(item.quantity || 0);
+                const retQty = item.sale_item_id ? (returnedQtyBySaleItem[item.sale_item_id] || 0) : 0;
+                const effectiveQty = Math.max(0, soldQty - retQty);
+                netUnits += effectiveQty;
+
+                // Preserve historical cost snapshot; only fall back to product cost if snapshot was 0/missing
+                let unitCost = Number(item.costPrice);
+                if (!Number.isFinite(unitCost) || unitCost <= 0) {
+                    const fallbackProd = productById.get(item.id);
+                    if (fallbackProd && Number(fallbackProd.costPrice) > 0) {
+                        unitCost = Number(fallbackProd.costPrice);
+                    } else {
+                        unitCost = 0;
+                    }
+                }
+                totalCost += (unitCost * effectiveQty);
+            });
+        });
+
+        const netRevenue = Math.max(0, rawNetSales - totalRefunds);
+        const grossProfit = netRevenue - totalCost;
+        const grossMargin = netRevenue > 0 ? (grossProfit / netRevenue) * 100 : 0;
+
+        // Calculate recorded expenses & paid payroll for the active branch
+        const activeShop = localStorage.getItem('active_shop') || 'All Shops';
+        const shopExpenses = (this.cache.expenses || [])
+            .filter(e => activeShop === 'All Shops' || !e.shop || e.shop === activeShop)
+            .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+
+        const payrollExpenses = (window.Employees && window.Employees.cache?.payroll)
+            ? window.Employees.cache.payroll
+                .filter(p => p.payment_status === 'paid' && (activeShop === 'All Shops' || !p.shop || p.shop === activeShop))
+                .reduce((sum, p) => sum + Number(p.net_payable || 0), 0)
+            : 0;
+
+        const totalExpenses = shopExpenses + payrollExpenses;
+        const netProfit = grossProfit - totalExpenses;
+        const netMargin = netRevenue > 0 ? (netProfit / netRevenue) * 100 : 0;
+
+        return {
+            grossSales,
+            totalDiscounts,
+            totalRefunds,
+            netRevenue,
+            totalCost,
+            grossProfit,
+            grossMargin,
+            totalExpenses,
+            netProfit,
+            netMargin,
+            netUnits
+        };
     },
 
     updateDiagnostics() {
@@ -186,6 +300,7 @@ const Store = {
                 { data: categories, error: catErr },
                 { data: products, error: prodErr },
                 { data: sales, error: salesErr },
+                { data: returnsData },
                 { data: profiles }
             ] = await Promise.all([
                 window.supabaseClient.from('shops').select('*').order('name'),
@@ -203,7 +318,8 @@ const Store = {
                         *,
                         product:products(name, model_code)
                     )
-                `).order('created_at', { ascending: false }).limit(300),
+                `).order('created_at', { ascending: false }).limit(1000),
+                window.supabaseClient.from('returns').select('*').order('created_at', { ascending: false }).limit(500),
                 window.supabaseClient.from('profiles').select('id, full_name, email, role, shop_id, is_active')
             ]);
 
@@ -212,17 +328,38 @@ const Store = {
             if (prodErr) console.error('Supabase products fetch error:', prodErr);
             if (salesErr) console.error('Supabase sales fetch error:', salesErr);
 
+            // Detect if hierarchy columns exist on categories table
+            if (categories && categories.length > 0 && Object.prototype.hasOwnProperty.call(categories[0], 'parent_id')) {
+                this.hasCategoryHierarchyColumns = true;
+            }
+
+            // Optional expenses fetch (non-blocking if table not migrated yet)
+            try {
+                const { data: expData, error: expErr } = await window.supabaseClient.from('expenses').select('*').limit(500);
+                if (!expErr && Array.isArray(expData)) {
+                    this.cache.expenses = expData.map(e => ({
+                        ...e,
+                        shop: (shops || []).find(s => s.id === e.shop_id)?.name || 'Wholesale Shop'
+                    }));
+                }
+            } catch (e) {
+                this.cache.expenses = [];
+            }
+
             this.cache.shops = shops || [];
             this.cache.categories = categories || [];
+            this.cache.returns = returnsData || [];
             this.cache.profiles = profiles || [];
             this._applyProductsAndSales(products, sales);
             this.isLoaded = true;
 
             this.setupRealtime();
-            window.dispatchEvent(new CustomEvent('inventoryUpdate'));
         } catch (e) {
             console.error('Store init error:', e);
             if (window.UI) window.UI.showToast('Unable to load data from Supabase. Check connection.', 'error');
+        } finally {
+            // Always dispatch update so loading screens never stay stuck
+            window.dispatchEvent(new CustomEvent('inventoryUpdate'));
         }
     },
 
@@ -250,14 +387,22 @@ const Store = {
             const [
                 { data: categories },
                 { data: products },
-                { data: sales }
+                { data: sales },
+                { data: returnsData }
             ] = await Promise.all([
                 window.supabaseClient.from('categories').select('*').order('name'),
                 window.supabaseClient.from('products').select(`*, category:categories(name, is_accessory), shop:shops(name)`).order('created_at', { ascending: false }),
-                window.supabaseClient.from('sales').select(`*, shop:shops(name), customer:customers(name, phone), items:sale_items(*, product:products(name, model_code))`).order('created_at', { ascending: false }).limit(300)
+                window.supabaseClient.from('sales').select(`*, shop:shops(name), customer:customers(name, phone), items:sale_items(*, product:products(name, model_code))`).order('created_at', { ascending: false }).limit(1000),
+                window.supabaseClient.from('returns').select('*').order('created_at', { ascending: false }).limit(500)
             ]);
 
-            if (categories) this.cache.categories = categories;
+            if (categories) {
+                this.cache.categories = categories;
+                if (categories.length > 0 && Object.prototype.hasOwnProperty.call(categories[0], 'parent_id')) {
+                    this.hasCategoryHierarchyColumns = true;
+                }
+            }
+            if (returnsData) this.cache.returns = returnsData;
             this._applyProductsAndSales(products, sales);
             window.dispatchEvent(new CustomEvent('inventoryUpdate'));
         } catch (err) {
@@ -334,73 +479,301 @@ const Store = {
         return this.cache.allSales.filter(sale => sale.shop === activeShop);
     },
 
+    // Zero hardcoded categories — strictly driven by Supabase categories table
     getCategories() {
-        const defaults = [
-            'iPhone 18 Pro Max', 'iPhone 17 Pro Max', 'iPhone 16 Pro Max', 'Samsung S25 Ultra',
-            'Mobile Phones', 'iPhone', 'Android', 'Covers & Cases', 'Chargers',
-            'Adapters', 'Cables', 'Handsfree/Earbuds', 'Screen Protectors',
-            'Power Banks', 'Smart Watches', 'Accessories'
-        ];
         const dbNames = (this.cache.categories || []).map(c => c.name).filter(Boolean);
-        return [...new Set([...dbNames, ...defaults])].sort((a, b) => a.localeCompare(b));
+        return [...new Set(dbNames)].sort((a, b) => a.localeCompare(b));
     },
 
-    getCategoryObjects() {
-        const allProducts = this.getFilteredAllProducts();
-        const dbCats = this.cache.categories || [];
-        const map = new Map();
+    getAllCategoryNodes() {
+        const metaMap = this._loadMetaMap(this.CAT_META_KEY);
+        const rawCats = this.cache.categories || [];
+        const products = this.getFilteredAllProducts();
 
-        dbCats.forEach(c => {
-            if (!c || !c.name) return;
-            map.set(c.name.toLowerCase(), {
+        const nodesById = new Map();
+        rawCats.forEach(c => {
+            if (!c || !c.id) return;
+            const localMeta = metaMap[c.id] || {};
+            const parentId = this.hasCategoryHierarchyColumns ? (c.parent_id || null) : (localMeta.parent_id || null);
+            nodesById.set(c.id, {
                 id: c.id,
-                name: c.name,
+                name: c.name || 'Unnamed',
+                parent_id: parentId,
+                description: this.hasCategoryHierarchyColumns ? (c.description || '') : (localMeta.description || ''),
+                image_url: this.hasCategoryHierarchyColumns ? (c.image_url || '') : (localMeta.image_url || ''),
                 is_accessory: Boolean(c.is_accessory),
                 inDb: true,
-                count: 0
+                childrenIds: [],
+                directProductCount: 0,
+                directStock: 0,
+                totalProductCount: 0,
+                totalStock: 0,
+                path: c.name || 'Unnamed',
+                depth: 0
             });
         });
 
-        allProducts.forEach(p => {
-            const name = String(p.type || 'Uncategorized').trim();
-            const key = name.toLowerCase();
-            if (!map.has(key)) {
-                map.set(key, { id: null, name, is_accessory: Boolean(p.isAccessory), inDb: false, count: 0 });
+        // Validate parent_id references & link children
+        nodesById.forEach(node => {
+            if (node.parent_id && (!nodesById.has(node.parent_id) || node.parent_id === node.id)) {
+                node.parent_id = null;
             }
-            map.get(key).count += 1;
+            if (node.parent_id) {
+                nodesById.get(node.parent_id).childrenIds.push(node.id);
+            }
         });
 
-        return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+        // Compute direct product counts & stock
+        products.forEach(p => {
+            let targetNode = p.category_id ? nodesById.get(p.category_id) : null;
+            if (!targetNode && p.type) {
+                for (const n of nodesById.values()) {
+                    if (n.name.toLowerCase() === String(p.type).toLowerCase()) {
+                        targetNode = n;
+                        break;
+                    }
+                }
+            }
+            if (targetNode) {
+                targetNode.directProductCount += 1;
+                targetNode.directStock += (Number(p.quantity) || 0);
+            }
+        });
+
+        // Compute breadcrumbs, depths & recursive totals safely (cycle-guarded)
+        const computePath = (node) => {
+            const chain = [];
+            const seen = new Set();
+            let cur = node;
+            while (cur && !seen.has(cur.id)) {
+                seen.add(cur.id);
+                chain.unshift(cur.name);
+                cur = cur.parent_id ? nodesById.get(cur.parent_id) : null;
+            }
+            node.depth = Math.max(0, chain.length - 1);
+            node.path = chain.join(' → ');
+        };
+
+        const computeTotals = (node, visited = new Set()) => {
+            if (visited.has(node.id)) return { count: 0, stock: 0 };
+            visited.add(node.id);
+            let count = node.directProductCount;
+            let stock = node.directStock;
+            node.childrenIds.forEach(cid => {
+                const child = nodesById.get(cid);
+                if (child) {
+                    const res = computeTotals(child, new Set(visited));
+                    count += res.count;
+                    stock += res.stock;
+                }
+            });
+            node.totalProductCount = count;
+            node.totalStock = stock;
+            return { count, stock };
+        };
+
+        nodesById.forEach(node => {
+            computePath(node);
+            computeTotals(node);
+        });
+
+        return Array.from(nodesById.values()).sort((a, b) => a.path.localeCompare(b.path));
     },
 
-    async addCategory(name, isAccessory = false) {
-        const cleanName = String(name || '').trim();
-        if (!cleanName) throw new Error('Category / Model name is required.');
+    getChildCategories(parentId = null) {
+        const nodes = this.getAllCategoryNodes();
+        return nodes
+            .filter(n => (parentId ? n.parent_id === parentId : !n.parent_id))
+            .sort((a, b) => a.name.localeCompare(b.name));
+    },
 
-        const existing = (this.cache.categories || []).find(c => c.name.toLowerCase() === cleanName.toLowerCase());
-        if (existing) throw new Error(`Category "${cleanName}" already exists.`);
+    getCategoryBreadcrumb(categoryId) {
+        if (!categoryId) return [];
+        const nodesById = new Map(this.getAllCategoryNodes().map(n => [n.id, n]));
+        const trail = [];
+        const seen = new Set();
+        let cur = nodesById.get(categoryId);
+        while (cur && !seen.has(cur.id)) {
+            seen.add(cur.id);
+            trail.unshift({ id: cur.id, name: cur.name });
+            cur = cur.parent_id ? nodesById.get(cur.parent_id) : null;
+        }
+        return trail;
+    },
 
-        const newCat = {
-            id: crypto.randomUUID(),
-            name: cleanName,
-            is_accessory: Boolean(isAccessory)
+    getDescendantCategoryIds(categoryId) {
+        const ids = new Set();
+        if (!categoryId) return ids;
+        const nodesById = new Map(this.getAllCategoryNodes().map(n => [n.id, n]));
+        const walk = (id) => {
+            if (!id || ids.has(id)) return;
+            ids.add(id);
+            const node = nodesById.get(id);
+            if (node && node.childrenIds) {
+                node.childrenIds.forEach(walk);
+            }
         };
-        const { error } = await window.supabaseClient.from('categories').insert(newCat);
+        walk(categoryId);
+        return ids;
+    },
+
+    getProductsInCategory(categoryId, includeSubcategories = true) {
+        const products = this.getFilteredAllProducts();
+        if (!categoryId || categoryId === 'All') return products;
+        const validIds = includeSubcategories ? this.getDescendantCategoryIds(categoryId) : new Set([categoryId]);
+        const nodesById = new Map(this.getAllCategoryNodes().map(n => [n.id, n]));
+        const validNames = new Set([...validIds].map(id => (nodesById.get(id)?.name || '').toLowerCase()).filter(Boolean));
+        return products.filter(p =>
+            (p.category_id && validIds.has(p.category_id)) ||
+            (!p.category_id && validNames.has(String(p.type || '').toLowerCase()))
+        );
+    },
+
+    getCategoryObjects() {
+        return this.getAllCategoryNodes().map(n => ({
+            ...n,
+            count: n.totalProductCount
+        }));
+    },
+
+    async createCategory({ name, parent_id = null, description = '', image_url = '', is_accessory = false }) {
+        const cleanName = String(name || '').trim();
+        if (!cleanName) throw new Error('Category name is required.');
+
+        const siblings = this.getChildCategories(parent_id || null);
+        if (siblings.some(s => s.name.toLowerCase() === cleanName.toLowerCase())) {
+            throw new Error(`A category named "${cleanName}" already exists here.`);
+        }
+
+        const newId = crypto.randomUUID();
+        const dbRow = {
+            id: newId,
+            name: cleanName,
+            is_accessory: Boolean(is_accessory)
+        };
+        if (this.hasCategoryHierarchyColumns) {
+            dbRow.parent_id = parent_id || null;
+            dbRow.description = String(description || '').trim();
+            dbRow.image_url = image_url || '';
+        }
+
+        const { error } = await window.supabaseClient.from('categories').insert(dbRow);
         if (error) {
             throw new Error(error.message || 'Failed to create category in Supabase.');
         }
-        this.cache.categories.push(newCat);
+
+        const metaMap = this._loadMetaMap(this.CAT_META_KEY);
+        metaMap[newId] = {
+            parent_id: parent_id || null,
+            description: String(description || '').trim(),
+            image_url: image_url || ''
+        };
+        this._saveMetaMap(this.CAT_META_KEY, metaMap);
+
+        this.cache.categories.push({ ...dbRow, ...metaMap[newId] });
         window.dispatchEvent(new CustomEvent('inventoryUpdate'));
-        return newCat;
+        return this.getAllCategoryNodes().find(n => n.id === newId);
+    },
+
+    async updateCategory(categoryId, { name, parent_id = null, description = '', image_url = undefined, is_accessory = false }) {
+        const cleanName = String(name || '').trim();
+        if (!cleanName) throw new Error('Category name is required.');
+
+        // Guard against circular hierarchy (cannot move category under itself or its own descendant)
+        if (parent_id) {
+            const descendants = this.getDescendantCategoryIds(categoryId);
+            if (descendants.has(parent_id)) {
+                throw new Error('Cannot set a category as a subcategory of itself or its own child.');
+            }
+        }
+
+        const existing = (this.cache.categories || []).find(c => c.id === categoryId);
+        if (!existing) throw new Error('Category not found.');
+
+        const metaMap = this._loadMetaMap(this.CAT_META_KEY);
+        const prevMeta = metaMap[categoryId] || {};
+        const finalImg = image_url !== undefined ? image_url : (existing.image_url || prevMeta.image_url || '');
+
+        const updatePayload = {
+            name: cleanName,
+            is_accessory: Boolean(is_accessory)
+        };
+        if (this.hasCategoryHierarchyColumns) {
+            updatePayload.parent_id = parent_id || null;
+            updatePayload.description = String(description || '').trim();
+            updatePayload.image_url = finalImg;
+        }
+
+        const { error } = await window.supabaseClient
+            .from('categories')
+            .update(updatePayload)
+            .eq('id', categoryId);
+
+        if (error) throw new Error(error.message || 'Failed to update category.');
+
+        metaMap[categoryId] = {
+            parent_id: parent_id || null,
+            description: String(description || '').trim(),
+            image_url: finalImg
+        };
+        this._saveMetaMap(this.CAT_META_KEY, metaMap);
+
+        Object.assign(existing, updatePayload, metaMap[categoryId]);
+        // Update product display category names in cache
+        [...this.cache.inventory, ...this.cache.accessories].forEach(p => {
+            if (p.category_id === categoryId) p.type = cleanName;
+        });
+        window.dispatchEvent(new CustomEvent('inventoryUpdate'));
+    },
+
+    async addCategory(name, isAccessory = false, parentId = null) {
+        return this.createCategory({ name, is_accessory: isAccessory, parent_id: parentId });
     },
 
     async deleteCategory(categoryId) {
         if (!categoryId) return;
+        const nodes = this.getAllCategoryNodes();
+        const target = nodes.find(n => n.id === categoryId);
+        const parentId = target ? target.parent_id : null;
+
+        // Re-parent direct children to target's parent so subcategories are never orphaned
+        const children = nodes.filter(n => n.parent_id === categoryId);
+        const metaMap = this._loadMetaMap(this.CAT_META_KEY);
+        for (const child of children) {
+            if (this.hasCategoryHierarchyColumns) {
+                await window.supabaseClient.from('categories').update({ parent_id: parentId || null }).eq('id', child.id);
+            }
+            metaMap[child.id] = { ...(metaMap[child.id] || {}), parent_id: parentId || null };
+        }
+        delete metaMap[categoryId];
+        this._saveMetaMap(this.CAT_META_KEY, metaMap);
+
         const { error } = await window.supabaseClient.from('categories').delete().eq('id', categoryId);
         if (error) {
             throw new Error(error.message || 'Failed to delete category.');
         }
         this.cache.categories = (this.cache.categories || []).filter(c => c.id !== categoryId);
+        window.dispatchEvent(new CustomEvent('inventoryUpdate'));
+    },
+
+    async assignProductsToCategory(productIds, categoryId) {
+        if (!Array.isArray(productIds) || productIds.length === 0 || !categoryId) return;
+        const cat = this.getAllCategoryNodes().find(n => n.id === categoryId);
+        if (!cat) throw new Error('Target category not found.');
+
+        const { error } = await window.supabaseClient
+            .from('products')
+            .update({ category_id: categoryId })
+            .in('id', productIds);
+
+        if (error) throw new Error(error.message || 'Failed to assign products to category.');
+
+        [...this.cache.inventory, ...this.cache.accessories].forEach(p => {
+            if (productIds.includes(p.id)) {
+                p.category_id = categoryId;
+                p.type = cat.name;
+            }
+        });
         window.dispatchEvent(new CustomEvent('inventoryUpdate'));
     },
 
@@ -560,7 +933,7 @@ const Store = {
     },
 
     async _asyncInsertProduct(item, isAccessory) {
-        const categoryId = await this._getOrCreateCategory(item.type || (isAccessory ? 'Accessories' : 'Mobile Phones'), isAccessory);
+        const categoryId = item.category_id || await this._getOrCreateCategory(item.type || (isAccessory ? 'Accessories' : 'Mobile Phones'), isAccessory);
         const shopId = await this._getShopIdByName(item.shop);
         item.shop_id = shopId;
         item.category_id = categoryId;
@@ -582,6 +955,8 @@ const Store = {
         if (this.hasProductVariantColumns) {
             payload.variant_grade = item.grade || '';
             payload.variant_color = item.color || '';
+            payload.variant_design = item.design || '';
+            payload.variant_model = item.model || '';
         }
 
         const { error } = await window.supabaseClient.from('products').insert(payload);
@@ -590,6 +965,15 @@ const Store = {
             console.error('Error inserting product into Supabase:', error);
             throw new Error(error.message || 'Failed to save product to Supabase.');
         }
+
+        const prodMetaMap = this._loadMetaMap(this.PROD_META_KEY);
+        prodMetaMap[item.id] = {
+            grade: item.grade || '',
+            color: item.color || '',
+            design: item.design || '',
+            model: item.model || ''
+        };
+        this._saveMetaMap(this.PROD_META_KEY, prodMetaMap);
     },
 
     async updateProduct(id, updatedData) {
@@ -671,12 +1055,16 @@ const Store = {
         if (this.hasProductVariantColumns) {
             updateData.variant_grade = item.grade || '';
             updateData.variant_color = item.color || '';
+            updateData.variant_design = item.design || '';
+            updateData.variant_model = item.model || '';
         }
 
         if (item.model_code || item.barcode) {
             updateData.model_code = item.model_code || item.barcode;
         }
-        if (item.type) {
+        if (item.category_id) {
+            updateData.category_id = item.category_id;
+        } else if (item.type) {
             const isAcc = this.isAccessoryCategory(item.type, false);
             updateData.category_id = await this._getOrCreateCategory(item.type, isAcc);
             item.category_id = updateData.category_id;
@@ -692,6 +1080,15 @@ const Store = {
             await this.silentReInit();
             throw new Error(error.message || 'Failed to update product in database.');
         }
+
+        const prodMetaMap = this._loadMetaMap(this.PROD_META_KEY);
+        prodMetaMap[item.id] = {
+            grade: item.grade || '',
+            color: item.color || '',
+            design: item.design || '',
+            model: item.model || ''
+        };
+        this._saveMetaMap(this.PROD_META_KEY, prodMetaMap);
     },
 
     async deleteProduct(id) {
