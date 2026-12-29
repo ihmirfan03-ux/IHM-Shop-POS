@@ -2152,3 +2152,61 @@ body.non-admin .admin-only {
 .assign-product-row:hover {
     background: var(--bg-subtle);
 }
+
+/* ==================== SYNC & OFFLINE STATUS STYLES ==================== */
+.nav-sync-badge {
+    margin-left: auto;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--text-main);
+    color: var(--bg-card);
+    font-size: 0.68rem;
+    font-weight: 800;
+    align-items: center;
+    justify-content: center;
+}
+
+.nav-item.active .nav-sync-badge {
+    background: var(--bg-card);
+    color: var(--text-main);
+}
+
+#sync-indicator[data-sync-state="synced"] i,
+#sync-status[data-sync-state="synced"] i,
+#sync-indicator[data-sync-state="online"] i,
+#sync-status[data-sync-state="online"] i {
+    color: #16a34a;
+}
+
+#sync-indicator[data-sync-state="offline"] i,
+#sync-status[data-sync-state="offline"] i {
+    color: #d97706;
+}
+
+#sync-indicator[data-sync-state="syncing"] i,
+#sync-status[data-sync-state="syncing"] i,
+#sync-indicator[data-sync-state="pending"] i,
+#sync-status[data-sync-state="pending"] i {
+    color: #2563eb;
+}
+
+#sync-indicator[data-sync-state="failed"] i,
+#sync-status[data-sync-state="failed"] i,
+#sync-indicator[data-sync-state="conflict"] i,
+#sync-status[data-sync-state="conflict"] i {
+    color: #dc2626;
+}
+
+.sync-warning-banner {
+    background: var(--bg-subtle);
+    border: 1.5px solid var(--text-main);
+    border-radius: var(--radius-md);
+    padding: 0.75rem 1rem;
+    margin-bottom: 1rem;
+    font-size: 0.82rem;
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+}

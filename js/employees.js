@@ -18,7 +18,27 @@ const Employees = {
         await this.refresh();
     },
 
-    _loadLocal() {
+    async _loadLocal() {
+        if (window.LocalDB) {
+            try {
+                await LocalDB.init();
+                const [emps, att, adj, pay] = await Promise.all([
+                    LocalDB.getAll('employees'),
+                    LocalDB.getAll('employee_attendance'),
+                    LocalDB.getAll('employee_adjustments'),
+                    LocalDB.getAll('employee_payroll')
+                ]);
+                if (emps.length || att.length || adj.length || pay.length) {
+                    this.cache.employees = emps;
+                    this.cache.attendance = att;
+                    this.cache.adjustments = adj;
+                    this.cache.payroll = pay;
+                    return;
+                }
+            } catch (e) {
+                console.warn('Employees IndexedDB load notice:', e.message);
+            }
+        }
         try {
             const raw = localStorage.getItem(this.STORAGE_KEY);
             if (!raw) return;
@@ -32,11 +52,24 @@ const Employees = {
         }
     },
 
-    _saveLocal() {
+    async _saveLocal() {
         try {
             localStorage.setItem(this.STORAGE_KEY, JSON.stringify(this.cache));
         } catch (e) {
-            console.warn('Employees local save notice:', e.message);
+            console.warn('Employees localStorage save notice:', e.message);
+        }
+        if (window.LocalDB) {
+            try {
+                await LocalDB.init();
+                await Promise.all([
+                    LocalDB.bulkPut('employees', this.cache.employees || []),
+                    LocalDB.bulkPut('employee_attendance', this.cache.attendance || []),
+                    LocalDB.bulkPut('employee_adjustments', this.cache.adjustments || []),
+                    LocalDB.bulkPut('employee_payroll', this.cache.payroll || [])
+                ]);
+            } catch (e) {
+                console.warn('Employees IndexedDB save notice:', e.message);
+            }
         }
     },
 
@@ -54,8 +87,11 @@ const Employees = {
     },
 
     async refresh() {
+        await this._loadLocal();
         this.useCloud = false;
-        if (window.supabaseClient) {
+        const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+
+        if (isOnline && window.supabaseClient) {
             try {
                 const [empRes, attRes, adjRes, payRes] = await Promise.all([
                     window.supabaseClient.from('employees').select('*').order('created_at', { ascending: false }),
@@ -66,14 +102,14 @@ const Employees = {
 
                 if (!empRes.error && !attRes.error && !adjRes.error && !payRes.error) {
                     this.useCloud = true;
-                    this.cache.employees = (empRes.data || []).map(e => ({
+                    const cloudEmps = (empRes.data || []).map(e => ({
                         ...e,
                         shop: this._getShopNameById(e.shop_id),
                         monthly_salary: Number(e.monthly_salary) || 0
                     }));
-                    this.cache.attendance = attRes.data || [];
-                    this.cache.adjustments = (adjRes.data || []).map(a => ({ ...a, amount: Number(a.amount) || 0 }));
-                    this.cache.payroll = (payRes.data || []).map(p => ({
+                    const cloudAtt = attRes.data || [];
+                    const cloudAdj = (adjRes.data || []).map(a => ({ ...a, amount: Number(a.amount) || 0 }));
+                    const cloudPay = (payRes.data || []).map(p => ({
                         ...p,
                         base_salary: Number(p.base_salary) || 0,
                         leave_deduction: Number(p.leave_deduction) || 0,
@@ -82,15 +118,26 @@ const Employees = {
                         total_bonuses: Number(p.total_bonuses) || 0,
                         net_payable: Number(p.net_payable) || 0
                     }));
-                    this._saveLocal();
-                } else {
-                    this._loadLocal();
+
+                    if (window.LocalDB) {
+                        await Promise.all([
+                            LocalDB.replaceStorePreservingPending('employees', cloudEmps),
+                            LocalDB.replaceStorePreservingPending('employee_attendance', cloudAtt),
+                            LocalDB.replaceStorePreservingPending('employee_adjustments', cloudAdj),
+                            LocalDB.replaceStorePreservingPending('employee_payroll', cloudPay)
+                        ]);
+                        await this._loadLocal();
+                    } else {
+                        this.cache.employees = cloudEmps;
+                        this.cache.attendance = cloudAtt;
+                        this.cache.adjustments = cloudAdj;
+                        this.cache.payroll = cloudPay;
+                    }
+                    await this._saveLocal();
                 }
             } catch (err) {
-                this._loadLocal();
+                console.warn('Employees cloud refresh fallback to LocalDB:', err.message);
             }
-        } else {
-            this._loadLocal();
         }
 
         this.updateSyncBadge();
@@ -100,9 +147,16 @@ const Employees = {
     updateSyncBadge() {
         const badge = document.getElementById('emp-sync-badge');
         if (!badge) return;
-        badge.innerHTML = this.useCloud
-            ? '<i class="fas fa-cloud"></i> Supabase Cloud Synced'
-            : '<i class="fas fa-database"></i> Local Mode (Run SQL Migration for Cloud)';
+        const pendingAtt = (this.cache.attendance || []).filter(a => a._local_pending).length;
+        if (!navigator.onLine) {
+            badge.innerHTML = `<i class="fas fa-database"></i> Offline Local Mode${pendingAtt > 0 ? ` (${pendingAtt} Pending)` : ''}`;
+        } else if (pendingAtt > 0) {
+            badge.innerHTML = `<i class="fas fa-sync-alt"></i> Local-First (${pendingAtt} Queued)`;
+        } else if (this.useCloud) {
+            badge.innerHTML = '<i class="fas fa-cloud"></i> Local + Supabase Synced';
+        } else {
+            badge.innerHTML = '<i class="fas fa-database"></i> Local Mode';
+        }
     },
 
     getFilteredEmployees(includeInactive = true) {
@@ -325,6 +379,9 @@ const Employees = {
                 </button>
             `).join('');
 
+            const hasIn = Boolean(rec?.check_in_at || (curNote && curNote.includes('IN ')));
+            const hasOut = Boolean(rec?.check_out_at || (curNote && curNote.includes('OUT ')));
+
             return `
                 <tr>
                     <td>
@@ -333,6 +390,14 @@ const Employees = {
                     </td>
                     <td><span class="badge">${UI.escapeHtml(e.shop || 'Wholesale Shop')}</span></td>
                     <td>
+                        <div style="display: flex; gap: 0.35rem; flex-wrap: wrap; margin-bottom: 0.35rem;">
+                            <button type="button" class="att-pill ${hasIn ? 'active' : ''}" onclick="Employees.checkIn('${e.id}')" title="Record Check-In timestamp locally & sync">
+                                <i class="fas fa-sign-in-alt"></i> Check In
+                            </button>
+                            <button type="button" class="att-pill ${hasOut ? 'active' : ''}" onclick="Employees.checkOut('${e.id}')" title="Record Check-Out timestamp locally & sync">
+                                <i class="fas fa-sign-out-alt"></i> Check Out
+                            </button>
+                        </div>
                         <div style="display: flex; gap: 0.35rem; flex-wrap: wrap;">${buttonsHtml}</div>
                     </td>
                     <td>
@@ -348,68 +413,117 @@ const Employees = {
                         <span class="badge ${curStatus ? 'badge-solid' : ''}" style="font-size: 0.7rem;">
                             ${curStatus ? curStatus.replace('_', ' ').toUpperCase() : 'NOT MARKED'}
                         </span>
+                        ${rec?._local_pending ? '<div style="font-size:0.65rem;color:var(--text-muted);margin-top:2px;">Queued</div>' : ''}
                     </td>
                 </tr>
             `;
         }).join('');
     },
 
-    async markAttendance(employeeId, status) {
+    async checkIn(employeeId) {
+        const emp = this.cache.employees.find(e => e.id === employeeId);
+        if (!emp) return;
+        const now = new Date();
+        const dateStr = this.selectedDate || UI.getLocalDateString(now);
+        const timeStr = now.toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true });
+        const existing = this.cache.attendance.find(a => a.employee_id === employeeId && a.attendance_date === dateStr);
+        const prevOut = existing?.check_out_at ? ` | OUT ${new Date(existing.check_out_at).toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true })}` : '';
+        const note = `[IN ${timeStr}${prevOut}]`;
+        return await this.markAttendance(employeeId, existing?.status || 'present', {
+            check_in_at: existing?.check_in_at || now.toISOString(),
+            check_out_at: existing?.check_out_at || null,
+            overrideNote: note
+        });
+    },
+
+    async checkOut(employeeId) {
+        const emp = this.cache.employees.find(e => e.id === employeeId);
+        if (!emp) return;
+        const now = new Date();
+        const dateStr = this.selectedDate || UI.getLocalDateString(now);
+        const timeStr = now.toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true });
+        const existing = this.cache.attendance.find(a => a.employee_id === employeeId && a.attendance_date === dateStr);
+        const inLabel = existing?.check_in_at
+            ? `IN ${new Date(existing.check_in_at).toLocaleTimeString('en-PK', { hour: '2-digit', minute: '2-digit', hour12: true })} | `
+            : '';
+        const note = `[${inLabel}OUT ${timeStr}]`;
+        return await this.markAttendance(employeeId, existing?.status || 'present', {
+            check_in_at: existing?.check_in_at || null,
+            check_out_at: now.toISOString(),
+            overrideNote: note
+        });
+    },
+
+    async markAttendance(employeeId, status, extra = {}) {
         const emp = this.cache.employees.find(e => e.id === employeeId);
         if (!emp) return;
 
-        const dateStr = this.selectedDate || new Date().toISOString().split('T')[0];
+        const dateStr = this.selectedDate || UI.getLocalDateString(new Date());
         const noteEl = document.getElementById(`att-note-${employeeId}`);
-        const note = noteEl ? noteEl.value.trim() : '';
+        const note = extra.overrideNote !== undefined ? extra.overrideNote : (noteEl ? noteEl.value.trim() : '');
         const shopId = emp.shop_id || await this._getShopId(emp.shop);
+        const nowIso = new Date().toISOString();
 
         const existingIdx = this.cache.attendance.findIndex(a => a.employee_id === employeeId && a.attendance_date === dateStr);
-        const record = {
-            id: existingIdx !== -1 ? this.cache.attendance[existingIdx].id : crypto.randomUUID(),
+        const existingRec = existingIdx !== -1 ? this.cache.attendance[existingIdx] : null;
+        const recordId = existingRec ? existingRec.id : crypto.randomUUID();
+
+        const dbPayload = {
+            id: recordId,
             employee_id: employeeId,
             shop_id: shopId,
             attendance_date: dateStr,
             status: status,
             note: note,
-            updated_at: new Date().toISOString()
+            updated_at: nowIso
         };
 
-        if (this.useCloud && window.supabaseClient) {
-            const { error } = await window.supabaseClient
+        const localRecord = {
+            ...dbPayload,
+            check_in_at: extra.check_in_at !== undefined ? extra.check_in_at : (existingRec?.check_in_at || null),
+            check_out_at: extra.check_out_at !== undefined ? extra.check_out_at : (existingRec?.check_out_at || null),
+            _local_pending: true
+        };
+
+        // 1. Local-First save (works offline & survives restart)
+        if (existingIdx !== -1) {
+            this.cache.attendance[existingIdx] = localRecord;
+        } else {
+            this.cache.attendance.unshift(localRecord);
+        }
+        await this._saveLocal();
+
+        // 2. Enqueue deterministic attendance upsert (no duplicates by employee_id + attendance_date)
+        if (window.SyncEngine) {
+            await SyncEngine.enqueue('attendance', 'upsert', {
+                id: recordId,
+                dbPayload
+            }, `attendance:${employeeId}:${dateStr}`);
+        } else if (this.useCloud && window.supabaseClient) {
+            await window.supabaseClient
                 .from('employee_attendance')
-                .upsert(record, { onConflict: 'employee_id,attendance_date' });
-            if (error) {
-                UI.showToast(error.message || 'Failed to save attendance.', 'error');
-                return;
-            }
+                .upsert(dbPayload, { onConflict: 'employee_id,attendance_date' });
         }
 
-        if (existingIdx !== -1) {
-            this.cache.attendance[existingIdx] = record;
-        } else {
-            this.cache.attendance.unshift(record);
-        }
-        this._saveLocal();
+        this.updateSyncBadge();
         this.renderKPIs();
         this.renderAttendanceTab();
-        UI.showToast(`${emp.full_name} marked ${status.replace('_', ' ')}.`, 'success');
+        const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+        UI.showToast(
+            onlineNow
+                ? `${emp.full_name} marked ${status.replace('_', ' ')} (saved locally & syncing).`
+                : `${emp.full_name} marked ${status.replace('_', ' ')} offline — queued for sync.`,
+            'success'
+        );
+        return localRecord;
     },
 
     async updateAttendanceNote(employeeId, noteValue) {
-        const dateStr = this.selectedDate || new Date().toISOString().split('T')[0];
+        const dateStr = this.selectedDate || UI.getLocalDateString(new Date());
         const existing = this.cache.attendance.find(a => a.employee_id === employeeId && a.attendance_date === dateStr);
-        if (!existing) {
-            await this.markAttendance(employeeId, 'present');
-            return;
-        }
-        existing.note = String(noteValue || '').trim();
-        if (this.useCloud && window.supabaseClient) {
-            await window.supabaseClient
-                .from('employee_attendance')
-                .update({ note: existing.note })
-                .eq('id', existing.id);
-        }
-        this._saveLocal();
+        await this.markAttendance(employeeId, existing?.status || 'present', {
+            overrideNote: String(noteValue || '').trim()
+        });
     },
 
     async markAllPresent() {

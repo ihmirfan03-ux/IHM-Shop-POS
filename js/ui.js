@@ -1,5 +1,5 @@
 const UI = {
-    pages: ['dashboard', 'categories', 'inventory', 'accessories', 'analytics', 'ledger', 'attention', 'udhaar', 'employees', 'pos', 'receipts', 'settings'],
+    pages: ['dashboard', 'categories', 'inventory', 'accessories', 'analytics', 'ledger', 'attention', 'udhaar', 'employees', 'pos', 'receipts', 'sync', 'settings'],
     adminOnlyPages: ['dashboard', 'categories', 'analytics', 'attention', 'settings'],
     currentPage: null,
 
@@ -98,18 +98,29 @@ const UI = {
 
     setupNetworkIndicator() {
         const updateStatus = () => {
+            if (window.SyncEngine && SyncEngine.refreshStatusUI) {
+                SyncEngine.refreshStatusUI();
+                return;
+            }
             const isOnline = navigator.onLine;
-            const label = isOnline ? 'Supabase Live' : 'Offline';
+            const label = isOnline ? 'Online · Synced' : 'Offline Mode';
 
             ['sync-status', 'sync-indicator'].forEach(id => {
                 const el = document.getElementById(id);
                 if (!el) return;
-                const icon = el.querySelector('i');
                 const text = el.querySelector('span');
-                if (icon) icon.style.opacity = isOnline ? '1' : '0.35';
                 if (text) text.textContent = label;
+                el.dataset.syncState = isOnline ? 'synced' : 'offline';
             });
         };
+
+        ['sync-status', 'sync-indicator'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) {
+                el.style.cursor = 'pointer';
+                el.addEventListener('click', () => this.showPage('sync', true));
+            }
+        });
 
         window.addEventListener('online', updateStatus);
         window.addEventListener('offline', updateStatus);
@@ -298,7 +309,7 @@ const UI = {
     }
 };
 
-window.alert = function(msg) {
+window.alert = function (msg) {
     if (window.UI && window.UI.showToast) {
         const lower = String(msg || '').toLowerCase();
         const type = (lower.includes('success') || lower.includes('saved') || lower.includes('updated') || lower.includes('deleted') || lower.includes('completed'))

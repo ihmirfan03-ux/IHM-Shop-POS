@@ -6,11 +6,84 @@ const Udhaar = {
 
     async init() {
         this.setupListeners();
-        await this.refresh();
+        await this.hydrateFromLocalDB();
+        await this.pullFromCloud();
+    },
+
+    async hydrateFromLocalDB() {
+        if (!window.LocalDB) return;
+        try {
+            await LocalDB.init();
+            const [customers, transactions] = await Promise.all([
+                LocalDB.getAll('customers'),
+                LocalDB.getAll('udhaar_transactions')
+            ]);
+            this._rebuildCacheFromRows(customers || [], transactions || [], {});
+            this.renderLedger();
+            if (window.POS && window.POS.populateCustomerDropdown) {
+                window.POS.populateCustomerDropdown();
+            }
+        } catch (e) {
+            console.warn('Udhaar LocalDB hydrate notice:', e.message);
+        }
+    },
+
+    _rebuildCacheFromRows(customers, transactions, serverBalanceMap = {}) {
+        const customersMap = {};
+        (customers || []).forEach(c => {
+            if (!c || !c.id) return;
+            customersMap[c.id] = {
+                id: c.id,
+                name: c.name,
+                phone: c.phone || '',
+                address: c.address || '',
+                notes: c.notes || '',
+                shop_id: c.shop_id,
+                created_at: c.created_at || new Date().toISOString(),
+                balance: 0,
+                transactions: []
+            };
+        });
+
+        const sortedTxns = [...(transactions || [])].sort((a, b) =>
+            new Date(b.created_at || b.date || 0) - new Date(a.created_at || a.date || 0)
+        );
+
+        sortedTxns.forEach(t => {
+            if (customersMap[t.customer_id]) {
+                const amt = parseFloat(t.amount || 0);
+                customersMap[t.customer_id].transactions.push({
+                    id: t.id,
+                    date: t.created_at || t.date || new Date().toISOString(),
+                    type: t.type,
+                    amount: amt,
+                    note: t.note || '',
+                    _local_pending: Boolean(t._local_pending)
+                });
+                customersMap[t.customer_id].balance += (t.type === 'credit' ? amt : -amt);
+            }
+        });
+
+        Object.values(customersMap).forEach(c => {
+            const hasPending = c.transactions.some(t => t._local_pending);
+            if (!hasPending && serverBalanceMap[c.id] !== undefined) {
+                c.balance = serverBalanceMap[c.id];
+            }
+            c.balance = Math.round(c.balance * 100) / 100;
+        });
+
+        this.cache.customers = Object.values(customersMap).sort((a, b) =>
+            new Date(b.created_at || 0) - new Date(a.created_at || 0)
+        );
     },
 
     async refresh() {
-        if (!window.supabaseClient) return;
+        await this.hydrateFromLocalDB();
+        await this.pullFromCloud();
+    },
+
+    async pullFromCloud() {
+        if (!window.supabaseClient || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
 
         try {
             const [
@@ -23,48 +96,34 @@ const Udhaar = {
                 window.supabaseClient.from('udhaar_transactions').select('*').order('created_at', { ascending: false })
             ]);
 
-            if (custErr) console.error('Error fetching customers:', custErr);
-            if (cbErr) console.error('Error fetching customer_balances:', cbErr);
-            if (txErr) console.error('Error fetching udhaar_transactions:', txErr);
+            if (custErr || txErr) {
+                console.warn('Udhaar cloud pull notice:', custErr?.message || txErr?.message);
+                return;
+            }
+            if (cbErr) console.warn('customer_balances notice:', cbErr.message);
 
             const balanceMap = {};
             (customerBalances || []).forEach(b => {
                 balanceMap[b.customer_id] = parseFloat(b.balance_due || 0);
             });
 
-            const customersMap = {};
-            (customers || []).forEach(c => {
-                customersMap[c.id] = {
-                    id: c.id,
-                    name: c.name,
-                    phone: c.phone || '',
-                    address: c.address || '',
-                    notes: c.notes || '',
-                    shop_id: c.shop_id,
-                    balance: balanceMap[c.id] !== undefined ? balanceMap[c.id] : 0,
-                    transactions: []
-                };
-            });
+            let mergedCustomers = customers || [];
+            let mergedTransactions = transactions || [];
 
-            (transactions || []).forEach(t => {
-                if (customersMap[t.customer_id]) {
-                    customersMap[t.customer_id].transactions.push({
-                        id: t.id,
-                        date: t.created_at,
-                        type: t.type,
-                        amount: parseFloat(t.amount || 0),
-                        note: t.note || ''
-                    });
-                }
-            });
+            if (window.LocalDB) {
+                await LocalDB.replaceStorePreservingPending('customers', mergedCustomers);
+                await LocalDB.replaceStorePreservingPending('udhaar_transactions', mergedTransactions);
+                mergedCustomers = await LocalDB.getAll('customers');
+                mergedTransactions = await LocalDB.getAll('udhaar_transactions');
+            }
 
-            this.cache.customers = Object.values(customersMap);
+            this._rebuildCacheFromRows(mergedCustomers, mergedTransactions, balanceMap);
             this.renderLedger();
             if (window.POS && window.POS.populateCustomerDropdown) {
                 window.POS.populateCustomerDropdown();
             }
         } catch (e) {
-            console.error('Udhaar refresh error:', e);
+            console.warn('Udhaar cloud pull error (staying on local cache):', e.message);
         }
     },
 
@@ -149,34 +208,61 @@ const Udhaar = {
             const activeShop = localStorage.getItem('active_shop') || 'Wholesale Shop';
             const shopId = await Store._getShopIdByName(activeShop === 'All Shops' ? 'Wholesale Shop' : activeShop);
             const customerId = crypto.randomUUID();
+            const nowIso = new Date().toISOString();
 
-            const { error: custErr } = await window.supabaseClient.from('customers').insert({
+            const customerRow = {
                 id: customerId,
                 shop_id: shopId,
                 name: customerData.name,
                 phone: customerData.phone || null,
                 address: customerData.address || null,
-                notes: customerData.notes || null
-            });
+                notes: customerData.notes || null,
+                created_at: nowIso
+            };
 
-            if (custErr) throw new Error(custErr.message || 'Failed to save customer.');
+            const atomicOps = [
+                { store: 'customers', action: 'put', data: { ...customerRow, _local_pending: true } }
+            ];
 
+            let openingTx = null;
             if (customerData.openingBalance > 0) {
-                const actorId = await Store.getCurrentActorId(shopId);
-                const { error: txErr } = await window.supabaseClient.from('udhaar_transactions').insert({
+                let actorId = await Store.getCurrentActorId(shopId);
+                if (!actorId && window.LocalDB) {
+                    const prof = await LocalDB.getSetting('offline_user_profile');
+                    if (prof?.userId) actorId = prof.userId;
+                }
+                openingTx = {
                     id: crypto.randomUUID(),
                     customer_id: customerId,
                     shop_id: shopId,
                     type: 'credit',
                     amount: customerData.openingBalance,
                     note: 'Opening Balance',
-                    created_by: actorId
-                });
-                if (txErr) throw new Error(txErr.message || 'Customer created, but opening balance failed.');
+                    created_by: actorId,
+                    created_at: nowIso
+                };
+                atomicOps.push({ store: 'udhaar_transactions', action: 'put', data: { ...openingTx, _local_pending: true } });
             }
 
-            await this.refresh();
-            UI.showToast(`Customer "${customerData.name}" added.`, 'success');
+            // 1. Atomic Local-First save
+            if (window.LocalDB) await LocalDB.atomicWrite(atomicOps);
+            await this.hydrateFromLocalDB();
+
+            // 2. Enqueue for automatic Supabase sync
+            if (window.SyncEngine) {
+                await SyncEngine.enqueue('customer', 'insert', { id: customerId, dbPayload: customerRow }, `customer:insert:${customerId}`);
+                if (openingTx) {
+                    await SyncEngine.enqueue('udhaar_transaction', 'insert', { id: openingTx.id, dbPayload: openingTx }, `udhaar:${openingTx.id}`);
+                }
+            }
+
+            const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+            UI.showToast(
+                onlineNow
+                    ? `Customer "${customerData.name}" saved locally & syncing.`
+                    : `Customer "${customerData.name}" saved offline — queued for sync.`,
+                'success'
+            );
             return true;
         } catch (err) {
             console.error('Add customer error:', err);
@@ -201,20 +287,32 @@ const Udhaar = {
 
     async updateCustomer(customerId, updates) {
         try {
-            const { error } = await window.supabaseClient
-                .from('customers')
-                .update({
-                    name: updates.name,
-                    phone: updates.phone || null,
-                    address: updates.address || null,
-                    notes: updates.notes || null
-                })
-                .eq('id', customerId);
+            const existing = this.cache.customers.find(c => c.id === customerId);
+            if (!existing) throw new Error('Customer not found.');
 
-            if (error) throw new Error(error.message || 'Failed to update customer.');
+            const dbPayload = {
+                name: updates.name,
+                phone: updates.phone || null,
+                address: updates.address || null,
+                notes: updates.notes || null
+            };
 
-            await this.refresh();
-            UI.showToast('Customer updated successfully.', 'success');
+            const localRec = {
+                id: customerId,
+                shop_id: existing.shop_id,
+                created_at: existing.created_at,
+                ...dbPayload,
+                _local_pending: true
+            };
+
+            if (window.LocalDB) await LocalDB.put('customers', localRec);
+            await this.hydrateFromLocalDB();
+
+            if (window.SyncEngine) {
+                await SyncEngine.enqueue('customer', 'update', { id: customerId, dbPayload }, `customer:update:${customerId}:${Date.now()}`);
+            }
+
+            UI.showToast('Customer updated locally & queued for sync.', 'success');
             return true;
         } catch (err) {
             UI.showToast(err.message || 'Failed to update customer.', 'error');
@@ -232,22 +330,46 @@ const Udhaar = {
         try {
             const activeShop = localStorage.getItem('active_shop') || 'Wholesale Shop';
             const shopId = customer.shop_id || await Store._getShopIdByName(activeShop === 'All Shops' ? 'Wholesale Shop' : activeShop);
-            const actorId = await Store.getCurrentActorId(shopId);
+            let actorId = await Store.getCurrentActorId(shopId);
+            if (!actorId && window.LocalDB) {
+                const prof = await LocalDB.getSetting('offline_user_profile');
+                if (prof?.userId) actorId = prof.userId;
+            }
 
-            const { error } = await window.supabaseClient.from('udhaar_transactions').insert({
-                id: crypto.randomUUID(),
+            const txId = crypto.randomUUID();
+            const nowIso = new Date().toISOString();
+            const txPayload = {
+                id: txId,
                 customer_id: customerId,
                 shop_id: shopId,
                 type: type,
                 amount: amount,
                 note: note || null,
-                created_by: actorId
-            });
+                created_by: actorId,
+                created_at: nowIso
+            };
 
-            if (error) throw new Error(error.message || 'Failed to record transaction.');
+            // 1. Save immediately in LocalDB (never wait for Supabase)
+            if (window.LocalDB) {
+                await LocalDB.put('udhaar_transactions', { ...txPayload, _local_pending: true });
+            }
+            await this.hydrateFromLocalDB();
 
-            await this.refresh();
-            UI.showToast('Udhaar transaction saved.', 'success');
+            // 2. Enqueue for guaranteed idempotent sync
+            if (window.SyncEngine) {
+                await SyncEngine.enqueue('udhaar_transaction', 'insert', {
+                    id: txId,
+                    dbPayload: txPayload
+                }, `udhaar:${txId}`);
+            }
+
+            const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+            UI.showToast(
+                onlineNow
+                    ? 'Udhaar transaction saved locally & syncing.'
+                    : 'Udhaar transaction saved offline — queued for sync.',
+                'success'
+            );
             return true;
         } catch (err) {
             console.error('Udhaar transaction error:', err);
@@ -318,10 +440,19 @@ const Udhaar = {
         if (!confirm(`Delete customer "${customer.name}" and all their Udhaar history?`)) return;
 
         try {
-            const { error } = await window.supabaseClient.from('customers').delete().eq('id', customerId);
-            if (error) throw new Error(error.message || 'Failed to delete customer.');
+            if (window.LocalDB) {
+                await LocalDB.delete('customers', customerId);
+            }
+            this.cache.customers = this.cache.customers.filter(c => c.id !== customerId);
+            this.renderLedger();
+            if (window.POS && window.POS.populateCustomerDropdown) {
+                window.POS.populateCustomerDropdown();
+            }
 
-            await this.refresh();
+            if (window.SyncEngine) {
+                await SyncEngine.enqueue('customer', 'delete', { id: customerId }, `customer:delete:${customerId}`);
+            }
+
             UI.showToast(`Customer "${customer.name}" deleted.`, 'success');
         } catch (err) {
             UI.showToast(err.message || 'Failed to delete customer.', 'error');

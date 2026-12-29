@@ -29,6 +29,28 @@ function startServer() {
 
   server = http.createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
+
+    // Durable atomic disk mirror for Electron desktop runtime (survives power outages)
+    if (request.method === 'POST' && pathname === '/api/local-db-mirror') {
+      let body = '';
+      request.on('data', chunk => { body += chunk; });
+      request.on('end', () => {
+        try {
+          const dataDir = app.getPath('userData');
+          const targetFile = path.join(dataDir, 'ihm-database.sqlite.json');
+          const tempFile = targetFile + '.tmp';
+          fs.writeFileSync(tempFile, body, 'utf8');
+          fs.renameSync(tempFile, targetFile);
+          response.writeHead(200, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify({ ok: true, path: targetFile }));
+        } catch (err) {
+          response.writeHead(500, { 'Content-Type': 'application/json' });
+          response.end(JSON.stringify({ ok: false, error: err.message }));
+        }
+      });
+      return;
+    }
+
     const relativePath = pathname === '/' ? 'index.html' : pathname.replace(/^[/\\]+/, '');
     const filePath = path.resolve(root, relativePath);
 

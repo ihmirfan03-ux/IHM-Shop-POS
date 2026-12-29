@@ -367,9 +367,9 @@ const POS = {
                     <div class="product-card ${isOut ? 'out-of-stock' : ''}" data-product-id="${product.id}">
                         <div class="product-card-img">
                             ${product.image
-                                ? `<img src="${UI.escapeHtml(product.image)}" alt="${UI.escapeHtml(titleText)}" onerror="this.style.display='none';">`
-                                : `<i class="fas fa-mobile-screen-button" style="font-size: 2rem; color: var(--text-muted); opacity: 0.4;"></i>`
-                            }
+                        ? `<img src="${UI.escapeHtml(product.image)}" alt="${UI.escapeHtml(titleText)}" onerror="this.style.display='none';">`
+                        : `<i class="fas fa-mobile-screen-button" style="font-size: 2rem; color: var(--text-muted); opacity: 0.4;"></i>`
+                    }
                             ${cartQty > 0 ? `<div class="cart-qty-pill">${cartQty}</div>` : ''}
                         </div>
                         <div class="product-card-body">
@@ -881,7 +881,13 @@ const POS = {
             this.renderProducts(document.getElementById('pos-search')?.value || '');
             this.updateSalesSummary();
 
-            UI.showToast(`Sale #${completedSale.displayId} saved to Supabase.`, 'success');
+            const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+            UI.showToast(
+                onlineNow
+                    ? `Sale #${completedSale.displayId} saved locally & syncing to Supabase.`
+                    : `Sale #${completedSale.displayId} saved offline — queued for auto-sync.`,
+                'success'
+            );
             if (shouldPrint) {
                 this.generateReceipt(completedSale);
             }
@@ -1177,34 +1183,75 @@ const POS = {
             const item = (sale.items || []).find(i => i.id === productId);
             if (!item) throw new Error('Item not found in sale.');
 
-            const actorId = await Store.getCurrentActorId(sale.shop_id);
-            const { data: dbItems } = await window.supabaseClient
-                .from('sale_items')
-                .select('id')
-                .eq('sale_id', saleId)
-                .eq('product_id', productId)
-                .limit(1);
-
-            const saleItemId = dbItems && dbItems[0] ? dbItems[0].id : null;
-            if (!saleItemId || !actorId) {
-                throw new Error('Unable to locate sale item record or cashier profile.');
+            let actorId = await Store.getCurrentActorId(sale.shop_id);
+            if (!actorId && window.LocalDB) {
+                const prof = await LocalDB.getSetting('offline_user_profile');
+                if (prof?.userId) actorId = prof.userId;
             }
+            if (!actorId) throw new Error('No active cashier profile found.');
 
-            // Insert into `returns` table — DB trigger `trg_apply_return_stock` automatically increments stock and logs stock_movements!
-            const { error: retErr } = await window.supabaseClient.from('returns').insert({
+            const returnId = crypto.randomUUID();
+            const nowIso = new Date().toISOString();
+            const refundAmount = Number(item.price || 0) * qtyToReturn;
+            const saleItemId = item.sale_item_id || null;
+
+            const returnPayload = {
+                id: returnId,
                 sale_item_id: saleItemId,
                 sale_id: saleId,
                 quantity: qtyToReturn,
-                refund_amount: Number(item.price || 0) * qtyToReturn,
+                refund_amount: refundAmount,
                 reason: 'Customer Return',
-                processed_by: actorId
-            });
+                processed_by: actorId,
+                created_at: nowIso
+            };
 
-            if (retErr) throw new Error(retErr.message || 'Failed to save return in Supabase.');
+            // 1. Local-First atomic commit (Return record + Local Stock Restoration + Stock Movement)
+            const atomicOps = [
+                { store: 'returns', action: 'put', data: { ...returnPayload, product_id: productId, _local_pending: true } }
+            ];
+            const product = Store.getAllProducts().find(p => p.id === productId);
+            if (product) {
+                product.quantity = (parseInt(product.quantity, 10) || 0) + qtyToReturn;
+                atomicOps.push({ store: 'products', action: 'put', data: { ...product } });
+                atomicOps.push({
+                    store: 'stock_movements',
+                    action: 'put',
+                    data: {
+                        id: crypto.randomUUID(),
+                        product_id: productId,
+                        change_qty: qtyToReturn,
+                        reason: 'return',
+                        reference_id: returnId,
+                        performed_by: actorId,
+                        created_at: nowIso
+                    }
+                });
+            }
 
-            await Store.silentReInit();
+            if (window.LocalDB) await LocalDB.atomicWrite(atomicOps);
+            Store.cache.returns.unshift(returnPayload);
+            Store.updateDiagnostics();
+            window.dispatchEvent(new CustomEvent('inventoryUpdate'));
+
+            // 2. Enqueue for guaranteed Supabase sync (DB trigger updates server stock on insert)
+            if (window.SyncEngine) {
+                await SyncEngine.enqueue('return', 'insert', {
+                    id: returnId,
+                    saleId: saleId,
+                    productId: productId,
+                    dbPayload: returnPayload
+                }, `return:${returnId}`);
+            }
+
             UI.hideModal('return-order-modal');
-            UI.showToast(`Returned ${qtyToReturn} unit(s) and updated stock in Supabase.`, 'success');
+            const onlineNow = typeof navigator !== 'undefined' ? navigator.onLine : true;
+            UI.showToast(
+                onlineNow
+                    ? `Returned ${qtyToReturn} unit(s) locally & syncing to Supabase.`
+                    : `Returned ${qtyToReturn} unit(s) offline — queued for auto-sync.`,
+                'success'
+            );
         } catch (err) {
             console.error('Return error:', err);
             UI.showToast(err.message || 'Return failed.', 'error');

@@ -170,6 +170,36 @@ const Auth = {
     },
 
     async checkSession() {
+        const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+        const offlineProfile = window.LocalDB ? await LocalDB.getSetting('offline_user_profile', null) : null;
+        const hasValidOfflineSession = Boolean(
+            localStorage.getItem(this.sessionKey) === 'active' &&
+            offlineProfile &&
+            offlineProfile.userId &&
+            offlineProfile.expiresAt > Date.now()
+        );
+
+        if (!isOnline) {
+            if (hasValidOfflineSession) {
+                const role = offlineProfile.role === 'admin' ? 'admin' : 'shopkeeper';
+                const activeShop = role === 'admin'
+                    ? (localStorage.getItem('active_shop') || 'All Shops')
+                    : (offlineProfile.shopName || 'Wholesale Shop');
+
+                localStorage.setItem('zyro_admin_email', offlineProfile.email || '');
+                localStorage.setItem('user_role', role);
+                localStorage.setItem('active_shop', activeShop);
+                sessionStorage.setItem('unlocked_with_admin_pin', role === 'admin' ? 'true' : 'false');
+
+                this.updateSettingsSessionDisplay(role, activeShop);
+                this.hideLogin();
+                this.applyRoleUI(role, activeShop);
+                return true;
+            }
+            this.showLogin();
+            return false;
+        }
+
         try {
             const session = await window.SupabaseAuth.getSession();
             if (!session || !session.user) {
@@ -178,7 +208,7 @@ const Auth = {
                 return false;
             }
 
-            const { role, shopName } = await this.resolveUserProfile(session.user);
+            const { role, shopName, shopId } = await this.resolveUserProfile(session.user);
             const activeShop = role === 'admin'
                 ? (localStorage.getItem('active_shop') || 'All Shops')
                 : shopName;
@@ -189,12 +219,40 @@ const Auth = {
             localStorage.setItem('active_shop', activeShop);
             sessionStorage.setItem('unlocked_with_admin_pin', role === 'admin' ? 'true' : 'false');
 
+            // Refresh authorized offline profile window (7 days)
+            if (window.LocalDB) {
+                const existing = await LocalDB.getSetting('offline_user_profile', null);
+                await LocalDB.setSetting('offline_user_profile', {
+                    userId: session.user.id,
+                    email: String(session.user.email || '').toLowerCase(),
+                    role: role,
+                    shopName: shopName,
+                    shopId: shopId,
+                    pwdHash: (existing && existing.userId === session.user.id) ? existing.pwdHash : null,
+                    authorizedAt: Date.now(),
+                    expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
+                });
+            }
+
             this.updateSettingsSessionDisplay(role, activeShop);
             this.hideLogin();
             this.applyRoleUI(role, activeShop);
             return true;
         } catch (e) {
-            console.error('Session check failed:', e);
+            console.warn('Session check network fallback:', e.message);
+            if (hasValidOfflineSession) {
+                const role = offlineProfile.role === 'admin' ? 'admin' : 'shopkeeper';
+                const activeShop = role === 'admin'
+                    ? (localStorage.getItem('active_shop') || 'All Shops')
+                    : (offlineProfile.shopName || 'Wholesale Shop');
+                localStorage.setItem('user_role', role);
+                localStorage.setItem('active_shop', activeShop);
+                sessionStorage.setItem('unlocked_with_admin_pin', role === 'admin' ? 'true' : 'false');
+                this.updateSettingsSessionDisplay(role, activeShop);
+                this.hideLogin();
+                this.applyRoleUI(role, activeShop);
+                return true;
+            }
             this.showLogin();
             return false;
         }
@@ -279,14 +337,56 @@ const Auth = {
                 }
             }
 
-            // Strictly server-side authentication via Supabase Auth
+            const normalizedEmail = loginEmail.toLowerCase();
+            const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+
+            if (!isOnline) {
+                // Strict Offline Auth Policy: ONLY previously authorized user on this device within valid window
+                const offlineProfile = window.LocalDB ? await LocalDB.getSetting('offline_user_profile', null) : null;
+                if (!offlineProfile || !offlineProfile.pwdHash || offlineProfile.expiresAt <= Date.now()) {
+                    throw new Error('Offline login is only permitted for previously authorized staff on this device. Connect to the internet to authenticate.');
+                }
+                const enteredHash = await UI.hashSecret(`${normalizedEmail}::${password}`);
+                if (offlineProfile.email !== normalizedEmail || offlineProfile.pwdHash !== enteredHash) {
+                    throw new Error('Invalid offline credentials or unauthorized account for this device.');
+                }
+                if (roleSelection === 'admin' && offlineProfile.role !== 'admin') {
+                    throw new Error('Access denied: This account does not have Administrator privileges.');
+                }
+
+                const role = offlineProfile.role === 'admin' ? 'admin' : 'shopkeeper';
+                const activeShop = role === 'admin'
+                    ? (localStorage.getItem('active_shop') || 'All Shops')
+                    : (offlineProfile.shopName || 'Wholesale Shop');
+
+                localStorage.setItem(this.sessionKey, 'active');
+                localStorage.setItem('zyro_admin_email', offlineProfile.email);
+                localStorage.setItem('user_role', role);
+                localStorage.setItem('active_shop', activeShop);
+                sessionStorage.setItem('unlocked_with_admin_pin', role === 'admin' ? 'true' : 'false');
+
+                this.updateSettingsSessionDisplay(role, activeShop);
+                this.hideLogin();
+                this.applyRoleUI(role, activeShop);
+
+                await Store.init();
+                if (window.Udhaar && window.Udhaar.refresh) await window.Udhaar.refresh();
+                if (window.Employees && window.Employees.refresh) await window.Employees.refresh();
+                UI.showPage(role === 'admin' ? 'dashboard' : 'pos', true);
+                UI.showToast('Signed in using authorized Offline Session.', 'info');
+                if (passwordInput) passwordInput.value = '';
+                if (errorMsg) errorMsg.style.display = 'none';
+                return;
+            }
+
+            // Strictly server-side authentication via Supabase Auth when online
             const authData = await window.SupabaseAuth.signIn(loginEmail, password);
             if (!authData?.user) {
                 throw new Error('Authentication failed.');
             }
 
             // Always derive authoritative role & assigned shop from database profiles
-            const { role, shopName } = await this.resolveUserProfile(authData.user);
+            const { role, shopName, shopId } = await this.resolveUserProfile(authData.user);
 
             if (roleSelection === 'admin' && role !== 'admin') {
                 await window.SupabaseAuth.signOut();
@@ -303,6 +403,21 @@ const Auth = {
             localStorage.setItem('active_shop', activeShop);
             sessionStorage.setItem('unlocked_with_admin_pin', role === 'admin' ? 'true' : 'false');
 
+            // Store salted SHA-256 hash for authorized offline unlock (never plaintext)
+            if (window.LocalDB) {
+                const pwdHash = await UI.hashSecret(`${normalizedEmail}::${password}`);
+                await LocalDB.setSetting('offline_user_profile', {
+                    userId: authData.user.id,
+                    email: normalizedEmail,
+                    role: role,
+                    shopName: shopName,
+                    shopId: shopId,
+                    pwdHash: pwdHash,
+                    authorizedAt: Date.now(),
+                    expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000
+                });
+            }
+
             this.updateSettingsSessionDisplay(role, activeShop);
             this.hideLogin();
             this.applyRoleUI(role, activeShop);
@@ -310,6 +425,7 @@ const Auth = {
             await Store.init();
             if (window.Udhaar && window.Udhaar.refresh) await window.Udhaar.refresh();
             if (window.Employees && window.Employees.refresh) await window.Employees.refresh();
+            if (window.SyncEngine) SyncEngine.syncNow({ silent: true });
 
             UI.showPage(role === 'admin' ? 'dashboard' : 'pos', true);
 
@@ -384,6 +500,8 @@ const Auth = {
         }
 
         if (navUdhaar) navUdhaar.style.display = 'flex';
+        const navSync = document.getElementById('nav-sync');
+        if (navSync) navSync.style.display = 'flex';
 
         if (window.isCostPriceAllowed && !window.isCostPriceAllowed()) {
             document.body.classList.add('non-admin');
@@ -418,7 +536,9 @@ const Auth = {
 };
 
 document.addEventListener('DOMContentLoaded', async () => {
+    if (window.LocalDB) await LocalDB.init();
     UI.init();
+    if (window.SyncEngine) await SyncEngine.init();
     Dashboard.init();
     if (window.Categories) Categories.init();
     Analytics.init();
@@ -435,6 +555,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         await Store.init();
         await Udhaar.init();
         if (window.Employees) await Employees.init();
+        if (window.SyncEngine) await SyncEngine.refreshStatusUI();
 
         const initRole = localStorage.getItem('user_role') || 'shopkeeper';
         const hashPage = String(window.location.hash || '').replace(/^#/, '').trim();

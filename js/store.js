@@ -288,10 +288,58 @@ const Store = {
         }
     },
 
-    async init() {
+    async hydrateFromLocalDB() {
+        if (!window.LocalDB) return;
         try {
-            if (!window.supabaseClient) {
-                console.warn('Supabase client not loaded yet.');
+            await LocalDB.init();
+            const [shops, categories, products, sales, returnsData, expenses] = await Promise.all([
+                LocalDB.getAll('shops'),
+                LocalDB.getAll('categories'),
+                LocalDB.getAll('products'),
+                LocalDB.getAll('sales'),
+                LocalDB.getAll('returns'),
+                LocalDB.getAll('expenses')
+            ]);
+
+            if (shops.length > 0) this.cache.shops = shops;
+            if (categories.length > 0) {
+                this.cache.categories = categories;
+                if (Object.prototype.hasOwnProperty.call(categories[0], 'parent_id')) {
+                    this.hasCategoryHierarchyColumns = true;
+                }
+            }
+            if (products.length > 0) {
+                this.cache.inventory = products.filter(p => !p.isAccessory);
+                this.cache.accessories = products.filter(p => p.isAccessory);
+            }
+            if (sales.length > 0) {
+                const sorted = [...sales].sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+                this.cache.allSales = sorted;
+                this.cache.sales = sorted.filter(s => s.status !== 'voided' && s.status !== 'returned');
+            }
+            if (returnsData.length > 0) this.cache.returns = returnsData;
+            if (expenses.length > 0) this.cache.expenses = expenses;
+
+            this.updateDiagnostics();
+            window.dispatchEvent(new CustomEvent('inventoryUpdate'));
+        } catch (e) {
+            console.warn('LocalDB hydrate notice:', e.message);
+        }
+    },
+
+    async init() {
+        // 1. Always hydrate instantly from durable LocalDB first (0ms offline startup)
+        await this.hydrateFromLocalDB();
+
+        // 2. If online and authenticated, pull fresh cloud state into LocalDB
+        await this.pullFromCloud();
+        this.isLoaded = true;
+        this.setupRealtime();
+    },
+
+    async pullFromCloud() {
+        try {
+            if (!window.supabaseClient || !navigator.onLine) {
                 return;
             }
 
@@ -334,37 +382,62 @@ const Store = {
             }
 
             // Optional expenses fetch (non-blocking if table not migrated yet)
+            let mappedExpenses = this.cache.expenses || [];
             try {
                 const { data: expData, error: expErr } = await window.supabaseClient.from('expenses').select('*').limit(500);
                 if (!expErr && Array.isArray(expData)) {
-                    this.cache.expenses = expData.map(e => ({
+                    mappedExpenses = expData.map(e => ({
                         ...e,
                         shop: (shops || []).find(s => s.id === e.shop_id)?.name || 'Wholesale Shop'
                     }));
                 }
             } catch (e) {
-                this.cache.expenses = [];
+                console.warn('Expenses fetch skipped:', e.message);
             }
 
-            this.cache.shops = shops || [];
-            this.cache.categories = categories || [];
-            this.cache.returns = returnsData || [];
-            this.cache.profiles = profiles || [];
-            this._applyProductsAndSales(products, sales);
-            this.isLoaded = true;
+            // Merge cloud data into LocalDB while preserving any unsynced local offline records
+            const pendingQueue = window.LocalDB ? await LocalDB.getAll('sync_queue') : [];
+            const pendingIds = new Set(pendingQueue.map(q => q.payload?.id || q.payload?.saleHeader?.id).filter(Boolean));
 
-            this.setupRealtime();
+            const mappedProducts = (products || []).map(p => this._mapProduct(p));
+            const mappedSales = (sales || []).map(s => this._mapSale(s));
+
+            if (window.LocalDB) {
+                if (shops && shops.length > 0) await LocalDB.replaceStorePreservingPending('shops', shops, pendingIds);
+                if (categories) await LocalDB.replaceStorePreservingPending('categories', categories, pendingIds);
+                if (products) {
+                    const mergedProds = await LocalDB.replaceStorePreservingPending('products', mappedProducts, pendingIds);
+                    this.cache.inventory = mergedProds.filter(p => !p.isAccessory);
+                    this.cache.accessories = mergedProds.filter(p => p.isAccessory);
+                }
+                if (sales) {
+                    const mergedSales = await LocalDB.replaceStorePreservingPending('sales', mappedSales, pendingIds);
+                    mergedSales.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
+                    this.cache.allSales = mergedSales;
+                    this.cache.sales = mergedSales.filter(s => s.status !== 'voided' && s.status !== 'returned');
+                }
+                if (returnsData) await LocalDB.replaceStorePreservingPending('returns', returnsData, pendingIds);
+                if (mappedExpenses.length > 0) await LocalDB.replaceStorePreservingPending('expenses', mappedExpenses, pendingIds);
+            } else {
+                this._applyProductsAndSales(products, sales);
+            }
+
+            if (shops && shops.length > 0) this.cache.shops = shops;
+            if (categories) this.cache.categories = categories;
+            if (returnsData) this.cache.returns = returnsData;
+            this.cache.expenses = mappedExpenses;
+            if (profiles) this.cache.profiles = profiles;
+            this.updateDiagnostics();
         } catch (e) {
-            console.error('Store init error:', e);
-            if (window.UI) window.UI.showToast('Unable to load data from Supabase. Check connection.', 'error');
+            console.warn('Cloud pull notice (continuing with LocalDB):', e.message);
         } finally {
-            // Always dispatch update so loading screens never stay stuck
             window.dispatchEvent(new CustomEvent('inventoryUpdate'));
         }
     },
 
     setupRealtime() {
-        if (this._realtimeInitialized || !window.supabaseClient) return;
+        if (this._realtimeInitialized || !window.supabaseClient || typeof window.supabaseClient.channel !== 'function') return;
+        if (typeof navigator !== 'undefined' && !navigator.onLine) return;
         this._realtimeInitialized = true;
 
         const debouncedReInit = window.UI && window.UI.debounce
@@ -374,40 +447,21 @@ const Store = {
                 this._reinitTimeout = setTimeout(() => this.silentReInit(), 500);
             };
 
-        window.supabaseClient
-            .channel('public:ihm_sync')
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => debouncedReInit())
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => debouncedReInit())
-            .on('postgres_changes', { event: '*', schema: 'public', table: 'categories' }, () => debouncedReInit())
-            .subscribe();
+        try {
+            window.supabaseClient
+                .channel('public:ihm_sync')
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'products' }, () => debouncedReInit())
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'sales' }, () => debouncedReInit())
+                .on('postgres_changes', { event: '*', schema: 'public', table: 'categories' }, () => debouncedReInit())
+                .subscribe();
+        } catch (e) {
+            this._realtimeInitialized = false;
+            console.warn('Realtime subscription notice:', e.message);
+        }
     },
 
     async silentReInit() {
-        try {
-            const [
-                { data: categories },
-                { data: products },
-                { data: sales },
-                { data: returnsData }
-            ] = await Promise.all([
-                window.supabaseClient.from('categories').select('*').order('name'),
-                window.supabaseClient.from('products').select(`*, category:categories(name, is_accessory), shop:shops(name)`).order('created_at', { ascending: false }),
-                window.supabaseClient.from('sales').select(`*, shop:shops(name), customer:customers(name, phone), items:sale_items(*, product:products(name, model_code))`).order('created_at', { ascending: false }).limit(1000),
-                window.supabaseClient.from('returns').select('*').order('created_at', { ascending: false }).limit(500)
-            ]);
-
-            if (categories) {
-                this.cache.categories = categories;
-                if (categories.length > 0 && Object.prototype.hasOwnProperty.call(categories[0], 'parent_id')) {
-                    this.hasCategoryHierarchyColumns = true;
-                }
-            }
-            if (returnsData) this.cache.returns = returnsData;
-            this._applyProductsAndSales(products, sales);
-            window.dispatchEvent(new CustomEvent('inventoryUpdate'));
-        } catch (err) {
-            console.error('Silent sync failed:', err);
-        }
+        await this.pullFromCloud();
     },
 
     getData() {
@@ -657,11 +711,6 @@ const Store = {
             dbRow.image_url = image_url || '';
         }
 
-        const { error } = await window.supabaseClient.from('categories').insert(dbRow);
-        if (error) {
-            throw new Error(error.message || 'Failed to create category in Supabase.');
-        }
-
         const metaMap = this._loadMetaMap(this.CAT_META_KEY);
         metaMap[newId] = {
             parent_id: parent_id || null,
@@ -670,7 +719,30 @@ const Store = {
         };
         this._saveMetaMap(this.CAT_META_KEY, metaMap);
 
-        this.cache.categories.push({ ...dbRow, ...metaMap[newId] });
+        const fullCat = { ...dbRow, ...metaMap[newId] };
+        const isOnline = typeof navigator !== 'undefined' && navigator.onLine && window.supabaseClient;
+        if (isOnline) {
+            const { error } = await window.supabaseClient.from('categories').insert(dbRow);
+            if (error) {
+                if (window.SyncEngine && SyncEngine.isNetworkError(error)) {
+                    fullCat._local_pending = true;
+                    if (window.LocalDB) await LocalDB.put('categories', fullCat);
+                    await SyncEngine.enqueue('category', 'insert', { id: newId, dbPayload: dbRow }, `category:insert:${newId}`);
+                } else {
+                    throw new Error(error.message || 'Failed to create category in Supabase.');
+                }
+            } else if (window.LocalDB) {
+                await LocalDB.put('categories', { ...fullCat, _local_pending: false });
+            }
+        } else {
+            fullCat._local_pending = true;
+            if (window.LocalDB) await LocalDB.put('categories', fullCat);
+            if (window.SyncEngine) {
+                await SyncEngine.enqueue('category', 'insert', { id: newId, dbPayload: dbRow }, `category:insert:${newId}`);
+            }
+        }
+
+        this.cache.categories.push(fullCat);
         window.dispatchEvent(new CustomEvent('inventoryUpdate'));
         return this.getAllCategoryNodes().find(n => n.id === newId);
     },
@@ -704,13 +776,6 @@ const Store = {
             updatePayload.image_url = finalImg;
         }
 
-        const { error } = await window.supabaseClient
-            .from('categories')
-            .update(updatePayload)
-            .eq('id', categoryId);
-
-        if (error) throw new Error(error.message || 'Failed to update category.');
-
         metaMap[categoryId] = {
             parent_id: parent_id || null,
             description: String(description || '').trim(),
@@ -719,6 +784,31 @@ const Store = {
         this._saveMetaMap(this.CAT_META_KEY, metaMap);
 
         Object.assign(existing, updatePayload, metaMap[categoryId]);
+        const isOnline = typeof navigator !== 'undefined' && navigator.onLine && window.supabaseClient;
+        if (isOnline) {
+            const { error } = await window.supabaseClient
+                .from('categories')
+                .update(updatePayload)
+                .eq('id', categoryId);
+
+            if (error) {
+                if (window.SyncEngine && SyncEngine.isNetworkError(error)) {
+                    existing._local_pending = true;
+                    if (window.LocalDB) await LocalDB.put('categories', existing);
+                    await SyncEngine.enqueue('category', 'update', { id: categoryId, dbPayload: updatePayload }, `category:update:${categoryId}:${Date.now()}`);
+                } else {
+                    throw new Error(error.message || 'Failed to update category.');
+                }
+            } else if (window.LocalDB) {
+                await LocalDB.put('categories', { ...existing, _local_pending: false });
+            }
+        } else {
+            existing._local_pending = true;
+            if (window.LocalDB) await LocalDB.put('categories', existing);
+            if (window.SyncEngine) {
+                await SyncEngine.enqueue('category', 'update', { id: categoryId, dbPayload: updatePayload }, `category:update:${categoryId}:${Date.now()}`);
+            }
+        }
         // Update product display category names in cache
         [...this.cache.inventory, ...this.cache.accessories].forEach(p => {
             if (p.category_id === categoryId) p.type = cleanName;
@@ -739,8 +829,9 @@ const Store = {
         // Re-parent direct children to target's parent so subcategories are never orphaned
         const children = nodes.filter(n => n.parent_id === categoryId);
         const metaMap = this._loadMetaMap(this.CAT_META_KEY);
+        const isOnline = typeof navigator !== 'undefined' && navigator.onLine && window.supabaseClient;
         for (const child of children) {
-            if (this.hasCategoryHierarchyColumns) {
+            if (this.hasCategoryHierarchyColumns && isOnline) {
                 await window.supabaseClient.from('categories').update({ parent_id: parentId || null }).eq('id', child.id);
             }
             metaMap[child.id] = { ...(metaMap[child.id] || {}), parent_id: parentId || null };
@@ -748,10 +839,19 @@ const Store = {
         delete metaMap[categoryId];
         this._saveMetaMap(this.CAT_META_KEY, metaMap);
 
-        const { error } = await window.supabaseClient.from('categories').delete().eq('id', categoryId);
-        if (error) {
-            throw new Error(error.message || 'Failed to delete category.');
+        if (isOnline) {
+            const { error } = await window.supabaseClient.from('categories').delete().eq('id', categoryId);
+            if (error) {
+                if (window.SyncEngine && SyncEngine.isNetworkError(error)) {
+                    await SyncEngine.enqueue('category', 'delete', { id: categoryId }, `category:delete:${categoryId}`);
+                } else {
+                    throw new Error(error.message || 'Failed to delete category.');
+                }
+            }
+        } else if (window.SyncEngine) {
+            await SyncEngine.enqueue('category', 'delete', { id: categoryId }, `category:delete:${categoryId}`);
         }
+        if (window.LocalDB) await LocalDB.delete('categories', categoryId);
         this.cache.categories = (this.cache.categories || []).filter(c => c.id !== categoryId);
         window.dispatchEvent(new CustomEvent('inventoryUpdate'));
     },
@@ -959,11 +1059,21 @@ const Store = {
             payload.variant_model = item.model || '';
         }
 
-        const { error } = await window.supabaseClient.from('products').insert(payload);
-
-        if (error) {
-            console.error('Error inserting product into Supabase:', error);
-            throw new Error(error.message || 'Failed to save product to Supabase.');
+        const isOnline = navigator.onLine && window.supabaseClient;
+        if (isOnline) {
+            const { error } = await window.supabaseClient.from('products').insert(payload);
+            if (error) {
+                // Network failure fallback -> save locally & queue for auto-sync
+                if (window.SyncEngine && SyncEngine.isNetworkError(error)) {
+                    await this._saveProductLocallyAndQueue(item, 'insert', payload);
+                    return;
+                }
+                console.error('Error inserting product into Supabase:', error);
+                throw new Error(error.message || 'Failed to save product to Supabase.');
+            }
+            if (window.LocalDB) await LocalDB.put('products', { ...item, _local_pending: false });
+        } else {
+            await this._saveProductLocallyAndQueue(item, 'insert', payload);
         }
 
         const prodMetaMap = this._loadMetaMap(this.PROD_META_KEY);
@@ -974,6 +1084,18 @@ const Store = {
             model: item.model || ''
         };
         this._saveMetaMap(this.PROD_META_KEY, prodMetaMap);
+    },
+
+    async _saveProductLocallyAndQueue(item, operation, dbPayload, baseUpdatedAt = null) {
+        item._local_pending = true;
+        if (window.LocalDB) await LocalDB.put('products', item);
+        if (window.SyncEngine) {
+            await SyncEngine.enqueue('product', operation, {
+                id: item.id,
+                dbPayload,
+                base_updated_at: baseUpdatedAt
+            }, `product:${operation}:${item.id}:${Date.now()}`);
+        }
     },
 
     async updateProduct(id, updatedData) {
@@ -1070,15 +1192,25 @@ const Store = {
             item.category_id = updateData.category_id;
         }
 
-        const { error } = await window.supabaseClient
-            .from('products')
-            .update(updateData)
-            .eq('id', item.id);
+        if (navigator.onLine && window.supabaseClient) {
+            const { error } = await window.supabaseClient
+                .from('products')
+                .update(updateData)
+                .eq('id', item.id);
 
-        if (error) {
-            console.error('Error updating product in Supabase:', error);
-            await this.silentReInit();
-            throw new Error(error.message || 'Failed to update product in database.');
+            if (error) {
+                if (window.SyncEngine && SyncEngine.isNetworkError(error)) {
+                    await this._saveProductLocallyAndQueue(item, 'update', updateData, item.updated_at);
+                } else {
+                    console.error('Error updating product in Supabase:', error);
+                    await this.silentReInit();
+                    throw new Error(error.message || 'Failed to update product in database.');
+                }
+            } else if (window.LocalDB) {
+                await LocalDB.put('products', { ...item, _local_pending: false });
+            }
+        } else {
+            await this._saveProductLocallyAndQueue(item, 'update', updateData, item.updated_at);
         }
 
         const prodMetaMap = this._loadMetaMap(this.PROD_META_KEY);
@@ -1096,19 +1228,29 @@ const Store = {
         if (!item || String(item.name).startsWith('[DELETED]')) return;
 
         const deletedName = '[DELETED] ' + item.name;
-        const { error } = await window.supabaseClient
-            .from('products')
-            .update({ name: deletedName, quantity: 0, is_active: false })
-            .eq('id', item.id);
+        const isOnline = typeof navigator !== 'undefined' && navigator.onLine && window.supabaseClient;
+        if (isOnline) {
+            const { error } = await window.supabaseClient
+                .from('products')
+                .update({ name: deletedName, quantity: 0, is_active: false })
+                .eq('id', item.id);
 
-        if (error) {
-            console.error('Error soft-deleting product:', error);
-            throw new Error(error.message || 'Failed to delete product.');
+            if (error) {
+                if (window.SyncEngine && SyncEngine.isNetworkError(error)) {
+                    await SyncEngine.enqueue('product', 'soft_delete', { id: item.id, deletedName }, `product:soft_delete:${item.id}`);
+                } else {
+                    console.error('Error soft-deleting product:', error);
+                    throw new Error(error.message || 'Failed to delete product.');
+                }
+            }
+        } else if (window.SyncEngine) {
+            await SyncEngine.enqueue('product', 'soft_delete', { id: item.id, deletedName }, `product:soft_delete:${item.id}`);
         }
 
         item.name = deletedName;
         item.quantity = 0;
         item.is_active = false;
+        if (window.LocalDB) await LocalDB.put('products', { ...item, _local_pending: !isOnline });
         this.updateDiagnostics();
         window.dispatchEvent(new CustomEvent('inventoryUpdate'));
     },
@@ -1120,25 +1262,40 @@ const Store = {
         ];
 
         if (idsToDelete.length === 0) return [];
+        const deletedName = `[DELETED] ${name}`;
+        const isOnline = typeof navigator !== 'undefined' && navigator.onLine && window.supabaseClient;
 
-        const { error } = await window.supabaseClient
-            .from('products')
-            .update({ name: `[DELETED] ${name}`, quantity: 0, is_active: false })
-            .in('id', idsToDelete);
+        if (isOnline) {
+            const { error } = await window.supabaseClient
+                .from('products')
+                .update({ name: deletedName, quantity: 0, is_active: false })
+                .in('id', idsToDelete);
 
-        if (error) {
-            console.error('Error soft-deleting product group:', error);
-            await this.silentReInit();
-            throw new Error(error.message || 'Failed to delete product.');
+            if (error) {
+                if (window.SyncEngine && SyncEngine.isNetworkError(error)) {
+                    for (const pid of idsToDelete) {
+                        await SyncEngine.enqueue('product', 'soft_delete', { id: pid, deletedName }, `product:soft_delete:${pid}`);
+                    }
+                } else {
+                    console.error('Error soft-deleting product group:', error);
+                    await this.silentReInit();
+                    throw new Error(error.message || 'Failed to delete product.');
+                }
+            }
+        } else if (window.SyncEngine) {
+            for (const pid of idsToDelete) {
+                await SyncEngine.enqueue('product', 'soft_delete', { id: pid, deletedName }, `product:soft_delete:${pid}`);
+            }
         }
 
-        [...this.cache.inventory, ...this.cache.accessories].forEach(p => {
+        for (const p of [...this.cache.inventory, ...this.cache.accessories]) {
             if (idsToDelete.includes(p.id)) {
-                p.name = `[DELETED] ${name}`;
+                p.name = deletedName;
                 p.quantity = 0;
                 p.is_active = false;
+                if (window.LocalDB) await LocalDB.put('products', { ...p, _local_pending: !isOnline });
             }
-        });
+        }
 
         this.updateDiagnostics();
         window.dispatchEvent(new CustomEvent('inventoryUpdate'));
@@ -1146,7 +1303,14 @@ const Store = {
     },
 
     async addSale(sale) {
+        const isOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+        if (sale.paymentMethod === 'card' && !isOnline) {
+            throw new Error('Card payment requires an active internet connection for external authorization. Use Cash or Udhaar while offline.');
+        }
+
         const saleId = crypto.randomUUID();
+        const idempotencyKey = `sale:${saleId}`;
+        const nowIso = new Date().toISOString();
         const activeShop = sale.shop && sale.shop !== 'All Shops'
             ? sale.shop
             : (localStorage.getItem('active_shop') && localStorage.getItem('active_shop') !== 'All Shops'
@@ -1154,7 +1318,11 @@ const Store = {
                 : 'Wholesale Shop');
 
         const shopId = await this._getShopIdByName(activeShop);
-        const actorId = await this.getCurrentActorId(shopId);
+        let actorId = await this.getCurrentActorId(shopId);
+        if (!actorId && window.LocalDB) {
+            const savedProfile = await LocalDB.getSetting('offline_user_profile');
+            if (savedProfile?.userId) actorId = savedProfile.userId;
+        }
 
         if (!shopId) throw new Error('Unable to resolve shop branch ID.');
         if (!actorId) throw new Error('No active cashier profile found. Please sign in again.');
@@ -1167,122 +1335,194 @@ const Store = {
         const subtotal = Number(sale.subtotal) || Number(sale.total) || 0;
         const discountAmount = Math.max(0, Number(sale.discount) || 0);
         const finalAmount = Math.max(0, Number(sale.total) || (subtotal - discountAmount));
+        const deviceId = window.LocalDB ? await LocalDB.getDeviceId() : 'LOCAL';
 
-        // 1. Insert Sale header into Supabase
-        const { data: insertedSale, error: saleError } = await window.supabaseClient
-            .from('sales')
-            .insert({
-                id: saleId,
-                shop_id: shopId,
-                cashier_id: actorId,
-                customer_id: customerId,
-                subtotal: subtotal,
-                discount_amount: discountAmount,
-                final_amount: finalAmount,
-                payment_method: sale.paymentMethod || 'cash',
-                status: 'completed'
-            })
-            .select('id, receipt_number, created_at')
-            .single();
+        const saleHeader = {
+            id: saleId,
+            shop_id: shopId,
+            cashier_id: actorId,
+            customer_id: customerId,
+            subtotal: subtotal,
+            discount_amount: discountAmount,
+            final_amount: finalAmount,
+            payment_method: sale.paymentMethod || 'cash',
+            status: 'completed',
+            created_at: nowIso
+        };
 
-        if (saleError) {
-            console.error('Supabase Sale Insert Error:', saleError);
-            throw new Error(saleError.message || 'Failed to create sale record.');
-        }
+        const saleItems = [];
+        const updatedProducts = [];
+        const stockMovements = [];
+        const mappedItems = [];
 
-        // 2. Insert Sale Items (triggers auto-decrement stock & log stock_movements)
-        const saleItems = sale.items.map(i => {
+        for (const i of (sale.items || [])) {
             const product = this.getAllProducts().find(p => p.id === i.id);
+            const qty = parseInt(i.quantity, 10) || 1;
             const unitMin = product ? Number(product.minSellingPrice || 0) : 0;
-            const unitFinal = Number(i.price) || 0;
-            return {
+            const unitCost = product ? Number(product.costPrice || 0) : 0;
+            const unitSale = product ? Number(product.price || i.price) : Number(i.price || 0);
+            const unitFinal = Math.max(0, Number(i.price) || 0);
+
+            if (product && Number(product.quantity) < qty) {
+                throw new Error(`Insufficient local stock for "${product.name}". Only ${product.quantity} left.`);
+            }
+
+            const saleItemId = crypto.randomUUID();
+            saleItems.push({
+                id: saleItemId,
                 sale_id: saleId,
                 product_id: i.id,
-                quantity: parseInt(i.quantity, 10) || 1,
-                unit_cost_price: product ? Number(product.costPrice || 0) : 0,
-                unit_sale_price: product ? Number(product.price || unitFinal) : unitFinal,
+                quantity: qty,
+                unit_cost_price: unitCost,
+                unit_sale_price: unitSale,
                 unit_min_price: unitMin,
-                unit_final_price: Math.max(unitFinal, 0)
-            };
-        });
+                unit_final_price: unitFinal
+            });
 
-        const { error: itemsError } = await window.supabaseClient.from('sale_items').insert(saleItems);
-        if (itemsError) {
-            console.error('Supabase Sale Items Insert Error:', itemsError);
-            // Attempt to void orphan sale header if line items failed
-            await window.supabaseClient.from('sales').update({ status: 'voided' }).eq('id', saleId);
-            throw new Error(itemsError.message || 'Failed to record sale items. Stock was NOT deducted.');
+            mappedItems.push({
+                sale_item_id: saleItemId,
+                id: i.id,
+                name: product ? product.name : (i.name || 'Item'),
+                barcode: product ? product.barcode : (i.barcode || ''),
+                price: unitFinal,
+                originalPrice: unitSale,
+                costPrice: unitCost,
+                minSellingPrice: unitMin,
+                quantity: qty,
+                subtotal: unitFinal * qty
+            });
+
+            if (product) {
+                product.quantity = Math.max(0, Number(product.quantity || 0) - qty);
+                updatedProducts.push({ ...product });
+                stockMovements.push({
+                    id: crypto.randomUUID(),
+                    product_id: product.id,
+                    change_qty: -qty,
+                    reason: 'sale',
+                    reference_id: saleId,
+                    performed_by: actorId,
+                    created_at: nowIso
+                });
+            }
         }
 
-        // 3. If payment method is Udhaar, log credit entry in udhaar_transactions
+        const displayId = `LOC-${saleId.substring(0, 6).toUpperCase()}`;
+        const localSaleRecord = {
+            id: saleId,
+            idempotency_key: idempotencyKey,
+            device_id: deviceId,
+            receiptNumber: null,
+            displayId: displayId,
+            timestamp: nowIso,
+            subtotal: subtotal,
+            discount: discountAmount,
+            netTotal: finalAmount,
+            total: finalAmount,
+            paid: finalAmount,
+            paymentMethod: sale.paymentMethod || 'cash',
+            status: 'completed',
+            sync_status: 'pending',
+            _local_pending: true,
+            shop: activeShop,
+            shop_id: shopId,
+            customer_id: customerId,
+            customerName: sale.customerName || 'Walk-in',
+            items: mappedItems
+        };
+
+        let udhaarTx = null;
         if (sale.paymentMethod === 'udhaar' && customerId) {
-            const { error: udhaarErr } = await window.supabaseClient.from('udhaar_transactions').insert({
+            udhaarTx = {
+                id: crypto.randomUUID(),
                 customer_id: customerId,
                 shop_id: shopId,
                 sale_id: saleId,
                 type: 'credit',
                 amount: finalAmount,
-                note: `POS Sale #${insertedSale?.receipt_number || saleId.substring(0, 8).toUpperCase()}`,
-                created_by: actorId
-            });
-            if (udhaarErr) {
-                console.error('Udhaar transaction log error:', udhaarErr);
-            } else if (window.Udhaar && window.Udhaar.refresh) {
-                window.Udhaar.refresh();
-            }
+                note: `POS Sale #${displayId}`,
+                created_by: actorId,
+                created_at: nowIso
+            };
         }
 
-        // 4. Refresh live state from Supabase to guarantee 100% stock & receipt accuracy
-        await this.silentReInit();
+        // 1. ATOMIC LOCAL-FIRST COMMIT (Sale + Stock Deduction + Stock Movements + Udhaar + Sync Queue)
+        const atomicOps = [
+            { store: 'sales', action: 'put', data: localSaleRecord },
+            ...updatedProducts.map(p => ({ store: 'products', action: 'put', data: p })),
+            ...stockMovements.map(m => ({ store: 'stock_movements', action: 'put', data: m }))
+        ];
+        if (udhaarTx) {
+            atomicOps.push({ store: 'udhaar_transactions', action: 'put', data: { ...udhaarTx, _local_pending: true } });
+        }
 
-        const completedSale = this.cache.sales.find(s => s.id === saleId) || {
-            ...sale,
-            id: saleId,
-            receiptNumber: insertedSale?.receipt_number || null,
-            displayId: insertedSale?.receipt_number
-                ? `INV-${String(insertedSale.receipt_number).padStart(4, '0')}`
-                : saleId.substring(0, 8).toUpperCase(),
-            timestamp: insertedSale?.created_at || new Date().toISOString(),
-            shop: activeShop,
-            netTotal: finalAmount,
-            total: finalAmount,
-            subtotal: subtotal,
-            discount: discountAmount,
-            status: 'completed'
-        };
+        if (window.LocalDB) {
+            await LocalDB.atomicWrite(atomicOps);
+        }
 
-        return completedSale;
+        // 2. Update in-memory caches immediately (zero wait on network!)
+        this.cache.allSales.unshift(localSaleRecord);
+        this.cache.sales.unshift(localSaleRecord);
+        if (udhaarTx && window.Udhaar) {
+            const cust = (Udhaar.cache.customers || []).find(c => c.id === customerId);
+            if (cust) {
+                cust.balance = Number(cust.balance || 0) + finalAmount;
+                cust.transactions.unshift({
+                    id: udhaarTx.id,
+                    date: nowIso,
+                    type: 'credit',
+                    amount: finalAmount,
+                    note: udhaarTx.note
+                });
+                Udhaar.renderLedger();
+            }
+        }
+        this.updateDiagnostics();
+        window.dispatchEvent(new CustomEvent('inventoryUpdate'));
+
+        // 3. Enqueue for guaranteed background Supabase synchronization (idempotent + auto-retry)
+        if (window.SyncEngine) {
+            await SyncEngine.enqueue('sale', 'insert', {
+                id: saleId,
+                saleHeader,
+                saleItems,
+                udhaarTx
+            }, idempotencyKey);
+        }
+
+        return localSaleRecord;
     },
 
     async deleteSale(saleId) {
         const sale = this.cache.allSales.find(s => s && s.id === saleId);
         if (!sale) return false;
 
-        const { error } = await window.supabaseClient
-            .from('sales')
-            .update({ status: 'voided' })
-            .eq('id', saleId);
+        const restoreItems = [];
+        const atomicOps = [];
 
-        if (error) {
-            console.error('Error voiding sale in Supabase:', error);
-            throw new Error(error.message || 'Failed to void receipt in Supabase.');
-        }
-
-        // Restore stock for each item in the voided sale
         if (sale.items && sale.items.length > 0 && sale.status !== 'voided') {
             for (const item of sale.items) {
                 const product = this.getAllProducts().find(p => p.id === item.id);
                 if (product) {
-                    const newQty = (parseInt(product.quantity, 10) || 0) + (parseInt(item.quantity, 10) || 0);
-                    await window.supabaseClient
-                        .from('products')
-                        .update({ quantity: newQty })
-                        .eq('id', product.id);
+                    product.quantity = (parseInt(product.quantity, 10) || 0) + (parseInt(item.quantity, 10) || 0);
+                    restoreItems.push({ id: product.id, quantity: parseInt(item.quantity, 10) || 0 });
+                    atomicOps.push({ store: 'products', action: 'put', data: { ...product } });
                 }
             }
         }
 
-        await this.silentReInit();
+        sale.status = 'voided';
+        sale._local_pending = true;
+        atomicOps.push({ store: 'sales', action: 'put', data: { ...sale } });
+        if (window.LocalDB) await LocalDB.atomicWrite(atomicOps);
+
+        this.cache.sales = this.cache.allSales.filter(s => s.status !== 'voided' && s.status !== 'returned');
+        this.updateDiagnostics();
+        window.dispatchEvent(new CustomEvent('inventoryUpdate'));
+
+        if (window.SyncEngine) {
+            await SyncEngine.enqueue('sale', 'void', { id: saleId, restoreItems }, `sale:void:${saleId}`);
+        }
         return true;
     }
 };
